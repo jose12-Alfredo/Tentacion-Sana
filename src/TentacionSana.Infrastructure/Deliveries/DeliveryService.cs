@@ -78,7 +78,15 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException) { return Fail(exception.Message); }
     }
 
-    public async Task<DeliveryResult> AssignAsync(Guid deliveryId, int expectedVersion, Guid driverUserId, string reason, Guid userId, CancellationToken cancellationToken = default)
+    // La base reintenta sola las fallas de red: la transacción debe ir dentro de esa estrategia.
+    public Task<DeliveryResult> AssignAsync(Guid deliveryId, int expectedVersion, Guid driverUserId, string reason, Guid userId, CancellationToken cancellationToken = default) =>
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            return await AssignTransactionalAsync(deliveryId, expectedVersion, driverUserId, reason, userId, cancellationToken);
+        });
+
+    private async Task<DeliveryResult> AssignTransactionalAsync(Guid deliveryId, int expectedVersion, Guid driverUserId, string reason, Guid userId, CancellationToken cancellationToken)
     {
         if (!await CanBeAssignedAsync(driverUserId, userId, cancellationToken)) return Fail("Selecciona un repartidor habilitado o asígnate la entrega a ti mismo.");
         var delivery = await LoadAsync(deliveryId, cancellationToken);
@@ -426,7 +434,15 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException) { return Fail(exception.Message); }
     }
 
-    public async Task<DeliveryResult> PlanRouteAsync(PlanDeliveryRouteCommand command, Guid userId, CancellationToken cancellationToken = default)
+    // La base reintenta sola las fallas de red: la transacción debe ir dentro de esa estrategia.
+    public Task<DeliveryResult> PlanRouteAsync(PlanDeliveryRouteCommand command, Guid userId, CancellationToken cancellationToken = default) =>
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            return await PlanRouteTransactionalAsync(command, userId, cancellationToken);
+        });
+
+    private async Task<DeliveryResult> PlanRouteTransactionalAsync(PlanDeliveryRouteCommand command, Guid userId, CancellationToken cancellationToken)
     {
         if (!await CanCoordinateRoutesAsync(userId, cancellationToken)) return Fail("Solo el equipo de ventas o administración puede organizar rutas.");
         if (!await CanBeAssignedAsync(command.DriverUserId, userId, cancellationToken)) return Fail("Selecciona un repartidor habilitado o asígnate la ruta a ti mismo.");
@@ -521,7 +537,15 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
         }
     }
 
-    public async Task<DeliveryResult> StartRouteAsync(Guid routeId, int expectedVersion, Guid userId, CancellationToken cancellationToken = default)
+    // La base reintenta sola las fallas de red: la transacción debe ir dentro de esa estrategia.
+    public Task<DeliveryResult> StartRouteAsync(Guid routeId, int expectedVersion, Guid userId, CancellationToken cancellationToken = default) =>
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            return await StartRouteTransactionalAsync(routeId, expectedVersion, userId, cancellationToken);
+        });
+
+    private async Task<DeliveryResult> StartRouteTransactionalAsync(Guid routeId, int expectedVersion, Guid userId, CancellationToken cancellationToken)
     {
         if (!await CanCoordinateRoutesAsync(userId, cancellationToken)) return Fail("Solo el equipo de ventas o administración puede iniciar rutas.");
         var route = await db.DeliveryRoutes.Include(x => x.Stops).SingleOrDefaultAsync(x => x.Id == routeId, cancellationToken);
@@ -567,7 +591,15 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
         }
     }
 
-    public async Task<DeliveryResult> ReturnRouteToPendingAsync(Guid routeId, int expectedVersion, Guid userId, CancellationToken cancellationToken = default)
+    // La base reintenta sola las fallas de red: la transacción debe ir dentro de esa estrategia.
+    public Task<DeliveryResult> ReturnRouteToPendingAsync(Guid routeId, int expectedVersion, Guid userId, CancellationToken cancellationToken = default) =>
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            return await ReturnRouteToPendingTransactionalAsync(routeId, expectedVersion, userId, cancellationToken);
+        });
+
+    private async Task<DeliveryResult> ReturnRouteToPendingTransactionalAsync(Guid routeId, int expectedVersion, Guid userId, CancellationToken cancellationToken)
     {
         if (!await CanCoordinateRoutesAsync(userId, cancellationToken)) return Fail("Solo el equipo de ventas o administración puede quitar el estado en reparto.");
         var route = await db.DeliveryRoutes.Include(x => x.Stops).SingleOrDefaultAsync(x => x.Id == routeId, cancellationToken);
@@ -620,7 +652,15 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
         }
     }
 
-    public async Task<DeliveryResult> ReorderRouteAsync(ReorderDeliveryRouteCommand command, Guid userId, CancellationToken cancellationToken = default)
+    // La base reintenta sola las fallas de red: la transacción debe ir dentro de esa estrategia.
+    public Task<DeliveryResult> ReorderRouteAsync(ReorderDeliveryRouteCommand command, Guid userId, CancellationToken cancellationToken = default) =>
+        db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            return await ReorderRouteTransactionalAsync(command, userId, cancellationToken);
+        });
+
+    private async Task<DeliveryResult> ReorderRouteTransactionalAsync(ReorderDeliveryRouteCommand command, Guid userId, CancellationToken cancellationToken)
     {
         var route = await db.DeliveryRoutes.Include(x => x.Stops).SingleOrDefaultAsync(x => x.Id == command.RouteId, cancellationToken);
         if (route is null) return Fail("La ruta no existe.");
@@ -647,48 +687,63 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or DbUpdateException) { await transaction.RollbackAsync(cancellationToken); return Fail(exception.Message); }
     }
 
-    public async Task<DeliveryBoard> GetBoardAsync(DateOnly referenceDate, CancellationToken cancellationToken = default)
+    public Task<DeliveryBoard> GetBoardAsync(DateOnly referenceDate, CancellationToken cancellationToken = default) =>
+        BuildBoardAsync(referenceDate, includeDailyTotals: true, cancellationToken);
+
+    private async Task<DeliveryBoard> BuildBoardAsync(DateOnly referenceDate, bool includeDailyTotals, CancellationToken cancellationToken)
     {
         var start = DeliveryDates.ToUtc(referenceDate.ToDateTime(TimeOnly.MinValue));
         var end = start.AddDays(1);
-        var deliveredToday = await db.Deliveries.AsNoTracking()
+        // Las rutas solo necesitan las paradas: los totales del día son para el encabezado del tablero.
+        var deliveredToday = !includeDailyTotals ? 0 : await db.Deliveries.AsNoTracking()
             .CountAsync(x => x.Status == DeliveryStatus.Delivered && x.CompletedAtUtc >= start && x.CompletedAtUtc < end
                 && db.Orders.Any(order => order.Id == x.OrderId && order.ArchivedAtUtc == null), cancellationToken);
-        var collectedToday = await db.Payments.AsNoTracking()
+        var collectedToday = !includeDailyTotals ? 0m : await db.Payments.AsNoTracking()
             .Where(x => x.DeliveryId != null && x.Status == PaymentStatus.Confirmed && x.PaymentDateUtc >= start && x.PaymentDateUtc < end
                 && db.Orders.Any(order => order.Id == x.OrderId && order.ArchivedAtUtc == null))
             .SumAsync(x => x.Amount, cancellationToken);
-        var orders = await db.Orders.AsNoTracking().Include(x => x.Lines).Include(x => x.Reservations)
+        // Cada viaje a la base cuesta latencia: el cliente, el punto, el contacto y lo cobrado vienen en la
+        // misma consulta que el pedido, y la parada de ruta y el repartidor en la misma que la entrega.
+        var orderRows = await db.Orders.AsNoTracking().Include(x => x.Lines).Include(x => x.Reservations)
             .Where(x => x.ArchivedAtUtc == null && x.Status != OrderStatus.Cancelled && x.Status != OrderStatus.Delivered)
             .OrderBy(x => x.PromisedAtUtc == null)
             .ThenBy(x => x.PromisedAtUtc)
             .ThenBy(x => x.Number)
+            .Select(x => new
+            {
+                Order = x,
+                Customer = db.Customers.Where(customer => customer.Id == x.CustomerId).Select(customer => customer.Name).FirstOrDefault(),
+                Point = db.DeliveryPoints.FirstOrDefault(point => point.Id == x.DeliveryPointId),
+                OrderContact = db.CustomerContacts.FirstOrDefault(contact => contact.Id == x.ContactId),
+                PointContact = db.CustomerContacts.FirstOrDefault(contact => db.DeliveryPoints.Any(point => point.Id == x.DeliveryPointId && point.ContactId == contact.Id)),
+                Paid = db.PaymentAllocations
+                    .Where(allocation => allocation.OrderId == x.Id && db.Payments.Any(payment => payment.Id == allocation.PaymentId && payment.Status == PaymentStatus.Confirmed))
+                    .Sum(allocation => (decimal?)allocation.Amount) ?? 0m
+            })
             .ToListAsync(cancellationToken);
-        if (orders.Count == 0) return new DeliveryBoard(referenceDate, [], deliveredToday, collectedToday);
+        if (orderRows.Count == 0) return new DeliveryBoard(referenceDate, [], deliveredToday, collectedToday);
 
-        var orderIds = orders.Select(x => x.Id).ToList();
-        var customerIds = orders.Select(x => x.CustomerId).Distinct().ToList();
-        var pointIds = orders.Where(x => x.DeliveryPointId is not null).Select(x => x.DeliveryPointId!.Value).Distinct().ToList();
-        var contactIds = orders.Where(x => x.ContactId is not null).Select(x => x.ContactId!.Value).Distinct().ToList();
-        var customers = await db.Customers.AsNoTracking().Where(x => customerIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, cancellationToken);
-        var points = await db.DeliveryPoints.AsNoTracking().Where(x => pointIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, cancellationToken);
+        var orderIds = orderRows.Select(x => x.Order.Id).ToList();
+        var points = orderRows.Where(x => x.Point is not null).Select(x => x.Point!).DistinctBy(x => x.Id).ToDictionary(x => x.Id);
         var coordinateTasks = points.Values.ToDictionary(
             x => x.Id,
             x => coordinateResolver.ResolveAsync(x.Location, x.Address, x.Reference, cancellationToken));
         await Task.WhenAll(coordinateTasks.Values);
-        var contacts = await db.CustomerContacts.AsNoTracking().Where(x => contactIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, cancellationToken);
-        var deliveries = await db.Deliveries.AsNoTracking().Include(x => x.Lines).Where(x => orderIds.Contains(x.OrderId)).ToListAsync(cancellationToken);
-        var deliveryIds = deliveries.Select(x => x.Id).ToList();
-        var routeStops = deliveryIds.Count == 0 ? [] : await db.DeliveryRouteStops.AsNoTracking().Where(x => deliveryIds.Contains(x.DeliveryId)).ToListAsync(cancellationToken);
-        var routeIds = routeStops.Select(x => x.DeliveryRouteId).Distinct().ToList();
-        var routes = routeIds.Count == 0 ? new Dictionary<Guid, DeliveryRoute>() : await db.DeliveryRoutes.AsNoTracking().Where(x => routeIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, cancellationToken);
-        var driverIds = deliveries.Where(x => x.DriverUserId is not null).Select(x => x.DriverUserId!.Value).Concat(routes.Values.Select(x => x.DriverUserId)).Distinct().ToList();
-        var drivers = driverIds.Count == 0 ? new Dictionary<Guid, string>() : await db.Users.AsNoTracking().Where(x => driverIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.DisplayName, cancellationToken);
-        var paidAllocations = await db.PaymentAllocations.AsNoTracking().Where(x => orderIds.Contains(x.OrderId) && db.Payments.Any(payment => payment.Id == x.PaymentId && payment.Status == PaymentStatus.Confirmed)).ToListAsync(cancellationToken);
-        var paidByOrder = paidAllocations.GroupBy(x => x.OrderId).ToDictionary(x => x.Key, x => x.Sum(y => y.Amount));
+        var deliveryRows = await db.Deliveries.AsNoTracking().Include(x => x.Lines).Where(x => orderIds.Contains(x.OrderId))
+            .Select(x => new
+            {
+                Delivery = x,
+                Stop = db.DeliveryRouteStops.FirstOrDefault(stop => stop.DeliveryId == x.Id),
+                Driver = db.Users.Where(user => user.Id == x.DriverUserId).Select(user => user.DisplayName).FirstOrDefault()
+            })
+            .ToListAsync(cancellationToken);
+        var deliveries = deliveryRows.Select(x => x.Delivery).ToList();
+        var stopByDelivery = deliveryRows.Where(x => x.Stop is not null).ToDictionary(x => x.Delivery.Id, x => x.Stop!);
+        var driverByDelivery = deliveryRows.Where(x => x.Driver is not null).ToDictionary(x => x.Delivery.Id, x => x.Driver!);
         var items = new List<DeliveryBoardItem>();
-        foreach (var order in orders)
+        foreach (var row in orderRows)
         {
+            var order = row.Order;
             var orderDeliveries = deliveries.Where(x => x.OrderId == order.Id).ToList();
             var tracked = orderDeliveries.Where(x => x.Status is not (DeliveryStatus.Delivered or DeliveryStatus.Cancelled))
                 .OrderByDescending(x => DeliveryPriority(x.Status)).ThenByDescending(x => x.ScheduledAtUtc).FirstOrDefault();
@@ -697,15 +752,13 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
             // La visibilidad del tablero depende de lo que falta entregar en el pedido completo,
             // incluso si una entrega activa contiene solo una parte de sus unidades.
             var pending = PendingFromOrderLines(order, deliveredByLine);
-            var point = order.DeliveryPointId is { } pointId ? points.GetValueOrDefault(pointId) : null;
+            var point = row.Point;
             var coordinate = point is null ? null : await coordinateTasks[point.Id];
-            var contactId = order.ContactId ?? point?.ContactId;
-            var contact = contactId is { } id ? contacts.GetValueOrDefault(id) : null;
-            var routeStop = latest is null ? null : routeStops.FirstOrDefault(x => x.DeliveryId == latest.Id);
-            var route = routeStop is null ? null : routes.GetValueOrDefault(routeStop.DeliveryRouteId);
+            var contact = order.ContactId is null ? row.PointContact : row.OrderContact;
+            var routeStop = latest is null ? null : stopByDelivery.GetValueOrDefault(latest.Id);
             var status = tracked is null ? (order.Status == OrderStatus.Delivered ? "Delivered" : "Pending") : BoardStatus(tracked.Status);
             var total = order.Lines.Where(x => x.IsActive).Sum(x => x.SaleQuantity * x.SoldUnitPrice) + order.DeliveryFee;
-            var paid = paidByOrder.GetValueOrDefault(order.Id);
+            var paid = row.Paid;
             var balance = Math.Max(0, total - paid);
             var totalPending = pending.Sale + pending.Replacement + pending.Tasting;
             if (totalPending == 0) continue;
@@ -715,17 +768,20 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
                 (order.Status is OrderStatus.Confirmed or OrderStatus.InPreparation or OrderStatus.Ready or OrderStatus.OutForDelivery) &&
                 totalPending > 0 && !string.IsNullOrWhiteSpace(point?.Location);
             var hasLocation = Uri.TryCreate(point?.Location, UriKind.Absolute, out var locationUri) && locationUri.Scheme is "http" or "https";
-            items.Add(new DeliveryBoardItem(order.Id, latest?.Id, routeStop?.DeliveryRouteId, routeStop?.Position, order.Number, customers.GetValueOrDefault(order.CustomerId, "Cliente"), point?.Label, order.DeliveryPointId, point?.Address, point?.Reference, point?.Location, coordinate?.Latitude, coordinate?.Longitude, contact?.Name, contact?.Phone, pending.Sale, pending.Replacement, pending.Tasting, balance, status, latest?.DriverUserId, latest?.DriverUserId is { } driverId ? drivers.GetValueOrDefault(driverId) : null, latest?.Version ?? 0, canAdd, hasLocation, latest?.CompletedAtUtc, order.PromisedAtUtc, total, paid, order.DeliveryFee));
+            items.Add(new DeliveryBoardItem(order.Id, latest?.Id, routeStop?.DeliveryRouteId, routeStop?.Position, order.Number, row.Customer ?? "Cliente", point?.Label, order.DeliveryPointId, point?.Address, point?.Reference, point?.Location, coordinate?.Latitude, coordinate?.Longitude, contact?.Name, contact?.Phone, pending.Sale, pending.Replacement, pending.Tasting, balance, status, latest?.DriverUserId, latest is null ? null : driverByDelivery.GetValueOrDefault(latest.Id), latest?.Version ?? 0, canAdd, hasLocation, latest?.CompletedAtUtc, order.PromisedAtUtc, total, paid, order.DeliveryFee));
         }
         return new DeliveryBoard(referenceDate, items, deliveredToday, collectedToday);
     }
 
     public async Task<DeliveryRouteDetail?> GetRouteAsync(Guid routeId, CancellationToken cancellationToken = default)
     {
-        var route = await db.DeliveryRoutes.AsNoTracking().Include(x => x.Stops).SingleOrDefaultAsync(x => x.Id == routeId, cancellationToken);
-        if (route is null) return null;
-        var driver = await db.Users.AsNoTracking().Where(x => x.Id == route.DriverUserId).Select(x => x.DisplayName).SingleOrDefaultAsync(cancellationToken) ?? "Repartidor";
-        var board = await GetBoardAsync(DateOnly.FromDateTime(route.PromisedDateUtc.ToLocalTime().DateTime), cancellationToken);
+        var row = await db.DeliveryRoutes.AsNoTracking().Include(x => x.Stops).Where(x => x.Id == routeId)
+            .Select(x => new { Route = x, Driver = db.Users.Where(user => user.Id == x.DriverUserId).Select(user => user.DisplayName).FirstOrDefault() })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (row is null) return null;
+        var route = row.Route;
+        var driver = row.Driver ?? "Repartidor";
+        var board = await BuildBoardAsync(DateOnly.FromDateTime(route.PromisedDateUtc.ToLocalTime().DateTime), includeDailyTotals: false, cancellationToken);
         var byDelivery = board.Items.Where(x => x.DeliveryId is not null).ToDictionary(x => x.DeliveryId!.Value);
         var stops = route.Stops.Where(stop => byDelivery.ContainsKey(stop.DeliveryId)).OrderBy(x => x.Position).Select((stop, index) =>
         {
@@ -808,10 +864,17 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<DeliveryItem>> ListAsync(Guid? assignedUserId = null, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<DeliveryItem>> ListAsync(Guid? assignedUserId = null, CancellationToken cancellationToken = default) =>
+        ListCoreAsync(assignedUserId, null, cancellationToken);
+
+    public Task<IReadOnlyList<DeliveryItem>> ListForOrderAsync(Guid orderId, CancellationToken cancellationToken = default) =>
+        ListCoreAsync(null, orderId, cancellationToken);
+
+    private async Task<IReadOnlyList<DeliveryItem>> ListCoreAsync(Guid? assignedUserId, Guid? orderId, CancellationToken cancellationToken)
     {
         var items = await db.Deliveries.AsNoTracking().Where(x =>
                 (assignedUserId == null || x.DriverUserId == assignedUserId) &&
+                (orderId == null || x.OrderId == orderId) &&
                 x.Status != DeliveryStatus.Cancelled &&
                 db.Orders.Any(order => order.Id == x.OrderId && order.ArchivedAtUtc == null && order.Status != OrderStatus.Cancelled))
             .OrderBy(x => db.DeliveryRouteStops.Where(stop => stop.DeliveryId == x.Id).Select(stop => (int?)stop.Position).FirstOrDefault() ?? int.MaxValue).ThenBy(x => x.ScheduledAtUtc)
@@ -905,13 +968,22 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
             header.ReceivableVersion, header.Total, payments, paymentItems, header.DeliveryFee, header.CompletedAtUtc, recordedAt);
     }
 
-    public async Task<IReadOnlyList<DeliveryOrderOption>> SchedulableOrdersAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<DeliveryOrderOption>> SchedulableOrdersAsync(CancellationToken cancellationToken = default) =>
+        SchedulableOrdersCoreAsync(null, cancellationToken);
+
+    public Task<IReadOnlyList<DeliveryOrderOption>> SchedulableOrdersAsync(IReadOnlyCollection<Guid> orderIds, CancellationToken cancellationToken = default) =>
+        SchedulableOrdersCoreAsync(orderIds, cancellationToken);
+
+    private async Task<IReadOnlyList<DeliveryOrderOption>> SchedulableOrdersCoreAsync(IReadOnlyCollection<Guid>? orderIds, CancellationToken cancellationToken)
     {
-        var orders = await db.Orders.AsNoTracking().Include(x => x.Lines).Where(x => x.ArchivedAtUtc == null && (x.Status == OrderStatus.Confirmed || x.Status == OrderStatus.InPreparation || x.Status == OrderStatus.Ready || x.Status == OrderStatus.OutForDelivery)).OrderBy(x => x.PromisedAtUtc).ToListAsync(cancellationToken);
+        var orders = await db.Orders.AsNoTracking().Include(x => x.Lines).Where(x => (orderIds == null || orderIds.Contains(x.Id)) && x.ArchivedAtUtc == null && (x.Status == OrderStatus.Confirmed || x.Status == OrderStatus.InPreparation || x.Status == OrderStatus.Ready || x.Status == OrderStatus.OutForDelivery)).OrderBy(x => x.PromisedAtUtc).ToListAsync(cancellationToken);
         var active = new[] { DeliveryStatus.Scheduled, DeliveryStatus.Assigned, DeliveryStatus.InRoute, DeliveryStatus.Partial };
-        var scheduled = await db.DeliveryLines.AsNoTracking().Where(x => active.Contains(db.Deliveries.Where(d => d.Id == x.DeliveryId).Select(d => d.Status).First())).GroupBy(x => x.OrderLineId).Select(x => new { Id = x.Key, Sale = x.Sum(y => y.AssignedSaleQuantity - y.DeliveredSaleQuantity), Replacement = x.Sum(y => y.AssignedReplacementQuantity - y.DeliveredReplacementQuantity), Tasting=x.Sum(y=>y.AssignedTastingQuantity-y.DeliveredTastingQuantity) }).ToDictionaryAsync(x => x.Id, cancellationToken);
-        var delivered = await db.DeliveryLines.AsNoTracking().GroupBy(x=>x.OrderLineId).Select(x=>new{Id=x.Key,Sale=x.Sum(y=>y.DeliveredSaleQuantity),Replacement=x.Sum(y=>y.DeliveredReplacementQuantity),Tasting=x.Sum(y=>y.DeliveredTastingQuantity)}).ToDictionaryAsync(x=>x.Id,cancellationToken);
-        return orders.Select(order => new DeliveryOrderOption(order.Id, order.Number, db.Customers.Where(x => x.Id == order.CustomerId).Select(x => x.Name).First(), order.PromisedAtUtc, order.Lines.Where(x => x.IsActive).Select(line => { scheduled.TryGetValue(line.Id,out var s); delivered.TryGetValue(line.Id,out var d); var sale=Math.Max(0,line.SaleQuantity-(s?.Sale??0)-(d?.Sale??0)); var replacement=Math.Max(0,line.ReplacementQuantity-(s?.Replacement??0)-(d?.Replacement??0)); var tasting=Math.Max(0,line.TastingQuantity-(s?.Tasting??0)-(d?.Tasting??0)); return new DeliveryOrderLineOption(line.Id,line.ProductName,sale,replacement,tasting,sale+replacement+tasting); }).Where(x => x.AvailableToSchedule > 0).ToList())).Where(x => x.Lines.Count > 0).ToList();
+        var lineIds = orders.SelectMany(x => x.Lines).Select(x => x.Id).ToList();
+        var customerIds = orders.Select(x => x.CustomerId).Distinct().ToList();
+        var customerNames = await db.Customers.AsNoTracking().Where(x => customerIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, cancellationToken);
+        var scheduled = await db.DeliveryLines.AsNoTracking().Where(x => lineIds.Contains(x.OrderLineId) && active.Contains(db.Deliveries.Where(d => d.Id == x.DeliveryId).Select(d => d.Status).First())).GroupBy(x => x.OrderLineId).Select(x => new { Id = x.Key, Sale = x.Sum(y => y.AssignedSaleQuantity - y.DeliveredSaleQuantity), Replacement = x.Sum(y => y.AssignedReplacementQuantity - y.DeliveredReplacementQuantity), Tasting=x.Sum(y=>y.AssignedTastingQuantity-y.DeliveredTastingQuantity) }).ToDictionaryAsync(x => x.Id, cancellationToken);
+        var delivered = await db.DeliveryLines.AsNoTracking().Where(x => lineIds.Contains(x.OrderLineId)).GroupBy(x=>x.OrderLineId).Select(x=>new{Id=x.Key,Sale=x.Sum(y=>y.DeliveredSaleQuantity),Replacement=x.Sum(y=>y.DeliveredReplacementQuantity),Tasting=x.Sum(y=>y.DeliveredTastingQuantity)}).ToDictionaryAsync(x=>x.Id,cancellationToken);
+        return orders.Select(order => new DeliveryOrderOption(order.Id, order.Number, customerNames.GetValueOrDefault(order.CustomerId, ""), order.PromisedAtUtc, order.Lines.Where(x => x.IsActive).Select(line => { scheduled.TryGetValue(line.Id,out var s); delivered.TryGetValue(line.Id,out var d); var sale=Math.Max(0,line.SaleQuantity-(s?.Sale??0)-(d?.Sale??0)); var replacement=Math.Max(0,line.ReplacementQuantity-(s?.Replacement??0)-(d?.Replacement??0)); var tasting=Math.Max(0,line.TastingQuantity-(s?.Tasting??0)-(d?.Tasting??0)); return new DeliveryOrderLineOption(line.Id,line.ProductName,sale,replacement,tasting,sale+replacement+tasting); }).Where(x => x.AvailableToSchedule > 0).ToList())).Where(x => x.Lines.Count > 0).ToList();
     }
 
     public async Task<IReadOnlyList<DriverOption>> DriverOptionsAsync(Guid? includeCurrentUserId = null, CancellationToken cancellationToken = default) =>

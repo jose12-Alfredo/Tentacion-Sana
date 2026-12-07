@@ -1,19 +1,42 @@
 @page "/app/produccion"
 @layout AdminLayout
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy = AppPolicies.ManageProduction)]
-@inject IInventoryService StockService
-@inject IOrderManagementService Orders
 @inject AuthenticationStateProvider Auth
 
 <PageTitle>Producción | Tentación Sana</PageTitle>
 
 <header class="production-heading">
     <div><p>Producción</p><h1>¿Qué falta producir?</h1><span>El stock disponible es lo producido que aún no se entregó. Las reservas no lo descuentan.</span></div>
-    <div class="today-pill">Hoy · @DateTime.Today.ToString("dd/MM/yyyy")</div>
+    <div class="heading-actions"><button class="secondary loss-button" @onclick="OpenLossAsync" disabled="@_loading">Registrar merma o vencimiento</button><div class="today-pill">Hoy · @DateTime.Today.ToString("dd/MM/yyyy")</div></div>
 </header>
 
-@if (_message is not null) { <p class="status-message">@_message</p> }
+@if (_lossOpen)
+{
+    <div class="modal-backdrop" @onclick="CloseLoss"><section class="batch-dialog" role="dialog" aria-modal="true" aria-labelledby="loss-title" @onclick:stopPropagation>
+        <header><div><small>Producto que salió sin venderse</small><h2 id="loss-title">Registrar merma o vencimiento</h2></div><button class="icon-button" aria-label="Cerrar" @onclick="CloseLoss">×</button></header>
+        <p>Se descuenta del stock y su costo aparece en el Estado de resultados como «Reposiciones, degustaciones y mermas».</p>
+        @if (_lossError is not null) { <div class="error-summary" role="alert"><p>@_lossError</p></div> }
+        @if (_lossStock.Count == 0) { <div class="empty-state">No hay productos con stock.</div> }
+        else
+        {
+            <label>Producto<select @bind="_lossProductId"><option value="@Guid.Empty">Selecciona un producto</option>@foreach (var item in _lossStock) { <option value="@item.ProductId">@item.Product · en stock: @item.Physical</option> }</select></label>
+            <div class="amount-grid">
+                <label>Cantidad<input type="number" min="1" step="1" @bind="_lossQuantity" /></label>
+                <label>¿Qué pasó?<select @bind="_lossKind">@foreach (var kind in LossKinds) { <option value="@kind.Value">@kind.Label</option> }</select></label>
+            </div>
+            <label>Detalle (opcional)<input @bind="_lossReason" placeholder="Ej.: se venció en la heladera" /></label>
+            @if (LossStock is { } selected && _lossQuantity > selected.Available && _lossQuantity <= selected.Physical)
+            {
+                <p class="loss-warning">@(_lossQuantity - Math.Max(0, selected.Available)) unidad(es) estaban reservadas para pedidos. Esos pedidos van a quedar con faltante y aparecerán para producir.</p>
+            }
+        }
+        <footer><button class="secondary" @onclick="CloseLoss">Cancelar</button><button class="primary" @onclick="RegisterLossAsync" disabled="@(_lossSaving || _lossProductId == Guid.Empty)">@(_lossSaving ? "Registrando…" : "Registrar salida")</button></footer>
+    </section></div>
+}
+
+@if (_message is not null) { <p class="status-message" data-toast="success">@_message</p> }
 @if (_errors.Count > 0 && !_productionBlocked) { <div class="error-summary">@foreach (var error in _errors) { <p>@error</p> }</div> }
 
 @if (_productionBlocked)
@@ -142,7 +165,8 @@
     private int ProjectedAvailable => SelectedNeed is null ? GoodUnits : SelectedNeed.Physical + GoodUnits;
     private IEnumerable<ProductionNeed> FilteredNeeds => _dashboard.Products.Where(MatchesFilter);
 
-    protected override async Task OnInitializedAsync() { _products = await Orders.ProductOptionsAsync(); await ReloadAsync(); }
+    private bool _loading = true;
+    protected override async Task OnInitializedAsync() { _products = await Orders.ProductOptionsAsync(); await ReloadAsync(); _loading = false; }
     private async Task ReloadAsync() { _dashboard = await StockService.GetProductionDashboardAsync(); _batches = await StockService.GetRecentBatchesAsync(10); if (_detailProduct is not null) await ShowOrdersAsync(_dashboard.Products.FirstOrDefault(x => x.ProductId == _detailProduct.ProductId)); if (_batchCostDetail is not null) _batchCostDetail = await StockService.GetProductionCostDetailAsync(_batchCostDetail.BatchId); }
     private bool MatchesFilter(ProductionNeed item) { if (_filter == "Todos") return true; var date = item.NearestPromisedAtUtc?.ToLocalTime().Date; return _filter switch { "Hoy" => date == DateTime.Today, "Mañana" => date == DateTime.Today.AddDays(1), "Próximos días" => date > DateTime.Today.AddDays(1), _ => true }; }
     private void SelectForProduction(ProductionNeed item) { _productId = item.ProductId; _quantity = Math.Max(1, item.Shortage); _waste = 0; }
@@ -169,6 +193,42 @@
         _quantity = 1; _waste = 0;
     }
     private void CloseProductionError() { _productionBlocked = false; }
+
+    // Merma, vencimiento o daño de producto terminado: sale del stock por FIFO y su costo va al Estado de resultados.
+    private static readonly (string Value, string Label)[] LossKinds =
+        [("Expiration", "Se venció"), ("Damage", "Se dañó"), ("Waste", "Se descartó"), ("InternalConsumption", "Consumo interno"), ("Tasting", "Degustación"), ("Sample", "Muestra"), ("Donation", "Donación")];
+    private bool _lossOpen, _lossSaving;
+    private IReadOnlyList<StockItem> _lossStock = [];
+    private Guid _lossProductId;
+    private int _lossQuantity = 1;
+    private string _lossKind = "Expiration", _lossReason = "";
+    private string? _lossError;
+    private StockItem? LossStock => _lossStock.FirstOrDefault(x => x.ProductId == _lossProductId);
+    private async Task OpenLossAsync()
+    {
+        if (_loading) return;
+        _lossError = null; _lossProductId = Guid.Empty; _lossQuantity = 1; _lossKind = "Expiration"; _lossReason = "";
+        _lossStock = (await StockService.GetStockAsync()).Where(x => x.Physical > 0).OrderBy(x => x.Product).ToList();
+        _lossOpen = true;
+    }
+    private void CloseLoss() { if (!_lossSaving) _lossOpen = false; }
+    private async Task RegisterLossAsync()
+    {
+        _lossError = null;
+        var stock = LossStock;
+        if (stock is null) { _lossError = "Selecciona el producto."; return; }
+        if (_lossQuantity < 1) { _lossError = "La cantidad debe ser mayor que cero."; return; }
+        if (_lossQuantity > stock.Physical) { _lossError = $"Solo hay {stock.Physical} unidad(es) de {stock.Product} en stock."; return; }
+        var label = LossKinds.First(x => x.Value == _lossKind).Label;
+        var reason = string.IsNullOrWhiteSpace(_lossReason) ? label : _lossReason.Trim();
+        _lossSaving = true;
+        var result = await StockService.RegisterOutputAsync(new(stock.ProductId, _lossQuantity, _lossKind, reason), await UserIdAsync());
+        _lossSaving = false;
+        if (!result.Succeeded) { _lossError = string.Join(" ", result.Errors); return; }
+        _lossOpen = false; _errors.Clear();
+        _message = $"Salida registrada: {_lossQuantity} {stock.Product} ({label.ToLowerInvariant()}). Ya se descontó del stock.";
+        await ReloadAsync();
+    }
     private async Task<Guid> UserIdAsync() { var state = await Auth.GetAuthenticationStateAsync(); return Guid.Parse(state.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value); }
     private static string DateText(DateTimeOffset? value) => value?.ToLocalTime().ToString("dd/MM/yyyy") ?? "Sin fecha";
     private static string StatusText(string status) => status switch { "Confirmed" => "Confirmado", "InPreparation" => "En preparación", "Ready" => "Listo", "OutForDelivery" => "En reparto", _ => status };
@@ -181,4 +241,10 @@
     private void CloseBatchDialog() { if (_batchSaving) return; _editBatch = null; _deleteBatch = null; _repriceBatch = null; _batchReason = ""; }
     private async Task SaveBatchAsync() { if (_editBatch is null) return; _batchSaving = true; var result = await StockService.UpdateProductionBatchAsync(new(_editBatch.Id, _editBatch.Version, _editProduced, _editWaste, _batchReason), await UserIdAsync()); _batchSaving = false; if (!result.Succeeded) { _errors.Clear(); _errors.AddRange(result.Errors); return; } _message = $"Lote {_editBatch.Number} corregido y auditado."; CloseBatchDialog(); await ReloadAsync(); }
     private async Task DeleteBatchAsync() { if (_deleteBatch is null) return; _batchSaving = true; var number = _deleteBatch.Number; var result = await StockService.DeleteProductionBatchAsync(new(_deleteBatch.Id, _deleteBatch.Version, _batchReason), await UserIdAsync()); _batchSaving = false; if (!result.Succeeded) { _errors.Clear(); _errors.AddRange(result.Errors); return; } _message = $"Lote {number} eliminado. Se retiró el producto terminado, se devolvieron los insumos y se recalcularon las reservas."; CloseBatchDialog(); await ReloadAsync(); }
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IInventoryService StockService => Scoped<IInventoryService>();
+    private IOrderManagementService Orders => Scoped<IOrderManagementService>();
 }

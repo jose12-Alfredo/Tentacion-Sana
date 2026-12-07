@@ -63,3 +63,46 @@
 @media(max-width:700px){
  .product-table table{display:block;min-width:0;width:100%}.product-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.product-table tbody{display:block}.product-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 .75rem;padding:.75rem 0;border-bottom:1px solid #dce6d7}.product-table tr:last-child{border-bottom:0}.product-table td{display:block;min-width:0;padding:.55rem 0;border:0;overflow-wrap:anywhere}.product-table td[data-label]::before{display:block;margin-bottom:.2rem;color:#4d5e51;font-size:.75rem;content:attr(data-label)}.product-table .product-name,.product-table .product-actions{grid-column:1/-1}.product-table .product-actions button{width:100%;min-height:2.75rem}.product-table .product-name strong{font-size:1rem}
 }
+/* Avance del pedido: confirmado → repartidor → entregado → cobrado. */
+.order-progress{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.5rem;margin:0 0 1rem;padding:0;list-style:none;counter-reset:none}
+.order-progress li{position:relative;display:flex;align-items:center;gap:.6rem;min-width:0;padding:.7rem .8rem;border:1px solid #e1e6dd;border-radius:.7rem;background:#fff}
+.order-progress li>span{display:grid;flex:0 0 2rem;place-items:center;width:2rem;height:2rem;border-radius:50%;background:#eef1ec;color:#6b766d;font-weight:900}
+.order-progress li div{display:grid;min-width:0}
+.order-progress strong{color:#25332a;font-size:.9rem}
+.order-progress small{overflow:hidden;color:#6b766d;font-size:.78rem;text-overflow:ellipsis;white-space:nowrap}
+.order-progress li.done{border-color:#cfe6c6;background:#f4faf0}
+.order-progress li.done>span{background:#2f8a35;color:#fff}
+.order-progress li.current{border-color:#e9b450;background:#fff8ea;box-shadow:0 0 0 3px #f6d68f55}
+.order-progress li.current>span{background:#e39a19;color:#fff}
+/* Siguiente paso: una acción principal clara. */
+.next-step{padding:1rem 1.1rem;border:1px solid #d8e3d3;border-bottom:1px solid #d8e3d3;border-radius:.8rem;background:#fff}
+.next-step>div:first-child>small{display:block;margin-bottom:.2rem;color:#2f8a35;font-size:.72rem;font-weight:900;letter-spacing:.08em}
+.next-step>div:first-child>strong{display:block;font:800 1.15rem var(--font-display)}
+.next-step-payment{border-color:#ecc77d;background:#fffaf0}
+.next-step-payment>div:first-child>small{color:#b26a07}
+.next-step-done{background:#f4faf0}
+.workflow-actions .workflow-primary{display:inline-flex;align-items:center;justify-content:center;min-height:3rem;padding:.65rem 1.3rem;border:1px solid #2d752c;border-radius:.55rem;background:#318329;color:#fff;font:800 .95rem var(--font-body);text-decoration:none;cursor:pointer}
+.next-step-payment .workflow-actions .workflow-primary{border-color:#c47a0c;background:#d9860f}
+.next-step-payment .workflow-actions .workflow-primary:hover:not(:disabled){background:#b56d08}
+/* Formularios de entrega y pago */
+.delivery-registration .quick-dates{display:flex;gap:.45rem;margin:-.5rem 0 .4rem}
+.delivery-registration .quick-dates button{min-height:2.5rem;padding:.35rem 1.1rem;border:1.5px solid #cdd4c8;border-radius:.55rem;background:#fff;color:#3f4b43;font:800 .9rem var(--font-body)}
+.delivery-registration .quick-dates button.active{border-color:#2f8a35;background:#eaf6e5;color:#1f6a27}
+.delivery-registration .chosen-file{color:#237e34;font-weight:800}
+.payment-registration{border-color:#ecc77d}
+.method-toggle{display:grid;grid-template-columns:1fr 1fr;gap:.5rem;max-width:32rem;margin-top:1rem}
+.delivery-registration .method-toggle button{min-height:3rem;border:1.5px solid #cdd4c8;background:#fff;color:#3f4b43;font:800 1rem var(--font-body)}
+.delivery-registration .method-toggle button[aria-pressed="true"]{border-color:#2f8a35;background:#eaf6e5;color:#1f6a27;box-shadow:inset 0 0 0 1px #2f8a35}
+.delivery-registration .full-balance{min-height:auto;margin:-.6rem 0 .2rem;padding:.3rem 0;border:0;background:none;color:#26742c;font:800 .88rem var(--font-body);text-decoration:underline}
+.order-facts .money-fact small+strong+small{margin-top:.15rem}
+.order-facts .money-fact.settled{background:#f4faf0}
+.side-action{width:100%;min-height:3rem;border:1.5px dashed #d9a441!important;background:#fffaf0!important;color:#8a5306!important;font:800 .92rem var(--font-body);cursor:pointer}
+@media(max-width:700px){
+.order-progress{grid-template-columns:repeat(2,minmax(0,1fr))}
+.next-step .workflow-actions .workflow-primary{flex:1 1 100%}
+.delivery-registration label,.method-toggle{max-width:none}
+}
+.field-label{display:block}
+.next-step .workflow-actions .workflow-secondary{flex:1 1 9rem}
+#payment-form,#delivery-form{scroll-margin-top:5rem}
+.optional{margin-left:.25rem;color:#8a948c;font-size:.75rem;font-weight:600}

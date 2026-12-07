@@ -11,12 +11,12 @@
         <p>Adjunta la foto de la boleta correspondiente a esta entrega. Esto no modifica cantidades, fechas ni pagos.</p>
         <fieldset disabled="@_saving">
             <label>Entrega<select @bind="_deliveryId" @bind:after="SelectionChanged">@foreach (var delivery in _deliveries) { <option value="@delivery.Id">@DeliveryDates.LocalDate(delivery.CompletedAtUtc ?? delivery.ScheduledAtUtc).ToString("dd/MM/yyyy") · @(delivery.EvidenceCount == 0 ? "Sin boleta" : $"{delivery.EvidenceCount} foto(s)")</option> }</select></label>
-            <label>Foto de la boleta *<InputFile @key="_deliveryId" OnChange="e => { _file = e.File; _error = null; }" accept="image/jpeg,image/png,image/webp" /><small>JPG, PNG o WebP; máximo 10 MB.</small></label>
+            <label>Foto de la boleta *<InputFile @key="_deliveryId" OnChange="async e => { _file = await EvidencePhoto.ShrinkAsync(e.File); _error = null; }" accept="image/jpeg,image/png,image/webp" /><small>JPG, PNG o WebP; máximo 10 MB.</small></label>
             <button type="button" @onclick="SaveAsync" disabled="@(_saving || _file is null)">@(_saving ? "Subiendo boleta…" : "Guardar boleta")</button>
         </fieldset>
     }
     @if (_error is not null) { <p class="receipt-error" role="alert">@_error</p> }
-    @if (_message is not null) { <p role="status">@_message</p> }
+    @if (_message is not null) { <p role="status" data-toast="success">@_message</p> }
 </section>
 
 @code {

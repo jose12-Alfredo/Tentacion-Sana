@@ -1,10 +1,10 @@
 @page "/app/productos"
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy = AppPolicies.ManageSales)]
 @layout AdminLayout
-@inject IProductManagementService ProductService
-@inject IProductImageManagementService ProductImageService
 @inject AuthenticationStateProvider AuthenticationStateProvider
+@inject IJSRuntime JS
 
 <PageTitle>Productos | Tentación Sana</PageTitle>
 
@@ -65,7 +65,7 @@
  <article><span class="stat-icon hidden">⊘</span><div><small>Ocultos</small><strong>@HiddenProducts</strong></div></article>
 </section>
 
-@if (!string.IsNullOrWhiteSpace(_pageMessage)){<div class="page-message" role="status">@_pageMessage</div>}
+@if (!string.IsNullOrWhiteSpace(_pageMessage)){<div class="page-message" role="status" data-toast="success">@_pageMessage</div>}
 
 <section class="product-list" aria-live="polite">
  @if (_products is null){<div class="empty-state">Cargando productos…</div>}
@@ -87,7 +87,7 @@
     <div class="data-cell price" data-label="Precio">Bs @product.StandardPrice.ToString("0.00")</div>
     <div class="data-cell" data-label="Estado"><label class="switch-control"><input type="checkbox" checked="@product.IsActive" @onchange="args => ChangeActiveAsync(product,args)" disabled="@IsUpdating(product.Id)"/><span class="switch-track"><span></span></span><strong>@(product.IsActive?"Activo":"Inactivo")</strong></label></div>
     <div class="data-cell" data-label="Publicación"><label class="switch-control"><input type="checkbox" checked="@product.IsPublished" @onchange="args => ChangePublishedAsync(product,args)" disabled="@IsUpdating(product.Id)"/><span class="switch-track"><span></span></span><strong>@(product.IsPublished?"Publicado":"Oculto")</strong></label></div>
-    <div class="row-actions"><button class="edit-action" @onclick="()=>EditProduct(product)">✎ <span>Editar</span></button><details class="more-actions"><summary aria-label="Más acciones">•••</summary><a href="/productos/@product.Slug" target="_blank">Ver ficha pública</a></details></div>
+    <div class="row-actions"><button class="edit-action" @onclick="()=>EditProduct(product)">✎ <span>Editar</span></button><details class="more-actions"><summary aria-label="Más acciones">•••</summary><div class="more-menu"><a href="/productos/@product.Slug" target="_blank">Ver ficha pública</a><button type="button" class="delete-action" disabled="@_updatingProducts.Contains(product.Id)" @onclick="()=>DeleteProductAsync(product)">🗑 Eliminar</button></div></details></div>
    </article>
   }
   <p class="results-count">Mostrando @FilteredProducts.Count de @_products.Count productos</p>
@@ -111,7 +111,14 @@
  private async Task ChangeActiveAsync(ManagedProductSummary p,ChangeEventArgs e)=>await ChangeStateAsync(p,Convert.ToBoolean(e.Value),ProductService.SetActiveAsync,"Estado actualizado.");
  private async Task ChangePublishedAsync(ManagedProductSummary p,ChangeEventArgs e)=>await ChangeStateAsync(p,Convert.ToBoolean(e.Value),ProductService.SetPublishedAsync,"Publicación actualizada.");
  private async Task ChangeStateAsync(ManagedProductSummary p,bool value,Func<Guid,bool,Guid?,CancellationToken,Task<ProductStateResult>> operation,string success){_updatingProducts.Add(p.Id);var result=await operation(p.Id,value,await CurrentUserIdAsync(),CancellationToken.None);_pageMessage=result.Succeeded?success:string.Join(" ",result.Errors);await LoadProductsAsync();_updatingProducts.Remove(p.Id);}
+ private async Task DeleteProductAsync(ManagedProductSummary p){if(!await JS.InvokeAsync<bool>("confirm",$"¿Eliminar el producto «{p.Name}»?{Environment.NewLine}{Environment.NewLine}Si ya tiene pedidos o inventario, no se borra: se desactiva y se oculta para conservar el historial."))return;_updatingProducts.Add(p.Id);try{var result=await ProductService.DeleteProductAsync(p.Id,await CurrentUserIdAsync());if(!result.Succeeded){_pageMessage=null;await JS.ShowToastAsync(string.Join(" ",result.Errors),true);}else{_pageMessage=result.Deleted?$"Producto «{p.Name}» eliminado.":$"«{p.Name}» tiene pedidos o inventario: se desactivó y ocultó para conservar el historial.";if(_editingProductId==p.Id)CloseForm();}await LoadProductsAsync();}finally{_updatingProducts.Remove(p.Id);}}
  private async Task UploadImageAsync(ManagedProductSummary p,InputFileChangeEventArgs args){var file=args.File;_imageMessages[p.Id]="Subiendo imagen…";try{await using var content=file.OpenReadStream(10*1024*1024);var result=await ProductImageService.UploadAsync(new(p.Id,content,file.Name,file.ContentType,file.Size,_altTexts[p.Id]),await CurrentUserIdAsync());_imageMessages[p.Id]=result.Succeeded?"Imagen guardada.":string.Join(" ",result.Errors);if(result.Succeeded)await LoadProductsAsync();}catch(IOException){_imageMessages[p.Id]="No se pudo leer la imagen o supera 10 MB.";}}
  private async Task<Guid?> CurrentUserIdAsync(){var state=await AuthenticationStateProvider.GetAuthenticationStateAsync();return Guid.TryParse(state.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,out var id)?id:null;}
  private sealed class ProductForm{[System.ComponentModel.DataAnnotations.Required]public string Name{get;set;}="";public string Slug{get;set;}="";[System.ComponentModel.DataAnnotations.Required]public string Presentation{get;set;}="";[System.ComponentModel.DataAnnotations.Required]public string PublicDescription{get;set;}="";[System.ComponentModel.DataAnnotations.Range(0,100000)]public decimal StandardPrice{get;set;}public bool ShowPublicPrice{get;set;}=true;public bool Publish{get;set;}public bool IsFeatured{get;set;}public string ApprovedBenefits{get;set;}="";public bool IsLandingFeatured{get;set;}[System.ComponentModel.DataAnnotations.Range(0,10000)]public int LandingOrder{get;set;}public string LandingTitle{get;set;}="";public string LandingSubtitle{get;set;}="";public string LandingBadgeText{get;set;}="";public string ImageAltText{get;set;}="";}
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IProductManagementService ProductService => Scoped<IProductManagementService>();
+    private IProductImageManagementService ProductImageService => Scoped<IProductImageManagementService>();
 }

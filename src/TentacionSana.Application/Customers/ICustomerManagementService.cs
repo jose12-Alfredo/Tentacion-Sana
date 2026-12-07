@@ -16,6 +16,7 @@ public interface IDeliveryPointImageService
 {
     Task<CustomerOperationResult> UploadAsync(Guid customerId, Guid pointId, Stream content, string fileName, string contentType, long length, Guid userId, CancellationToken cancellationToken = default);
     Task<string?> GetUrlAsync(Guid pointId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyDictionary<Guid, string?>> GetUrlsAsync(IReadOnlyCollection<Guid> pointIds, CancellationToken cancellationToken = default);
     Task<DeliveryPointImageContent?> GetContentAsync(Guid pointId, CancellationToken cancellationToken = default);
 }
 

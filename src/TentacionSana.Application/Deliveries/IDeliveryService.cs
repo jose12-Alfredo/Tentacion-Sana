@@ -15,6 +15,8 @@ public interface IDeliveryService
     Task<DeliveryResult> ReorderRouteAsync(ReorderDeliveryRouteCommand command, Guid userId, CancellationToken cancellationToken = default);
     Task<DeliveryResult> RegisterPaymentAsync(RegisterPaymentCommand command, Guid userId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DeliveryItem>> ListAsync(Guid? assignedUserId = null, CancellationToken cancellationToken = default);
+    /// <summary>Entregas de un solo pedido (evita traer todas las entregas del sistema).</summary>
+    Task<IReadOnlyList<DeliveryItem>> ListForOrderAsync(Guid orderId, CancellationToken cancellationToken = default);
     Task<DeliveryDetail?> GetAsync(Guid deliveryId, Guid? assignedUserId = null, CancellationToken cancellationToken = default);
     Task<DeliveryBoard> GetBoardAsync(DateOnly referenceDate, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DeliveryRouteListItem>> ListRoutesAsync(DateOnly promisedDate, Guid? driverUserId = null, CancellationToken cancellationToken = default);
@@ -22,6 +24,8 @@ public interface IDeliveryService
     Task<DeliveryRouteDetail?> GetCurrentRouteAsync(Guid driverUserId, CancellationToken cancellationToken = default);
     Task<DeliveryRouteDetail?> PrepareCurrentRouteAsync(Guid driverUserId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DeliveryOrderOption>> SchedulableOrdersAsync(CancellationToken cancellationToken = default);
+    /// <summary>Igual que <see cref="SchedulableOrdersAsync(CancellationToken)"/>, pero solo para los pedidos indicados.</summary>
+    Task<IReadOnlyList<DeliveryOrderOption>> SchedulableOrdersAsync(IReadOnlyCollection<Guid> orderIds, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DriverOption>> DriverOptionsAsync(Guid? includeCurrentUserId = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ReceivableItem>> ReceivablesAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PaymentHistoryItem>> PaymentsAsync(Guid orderId, CancellationToken cancellationToken = default);

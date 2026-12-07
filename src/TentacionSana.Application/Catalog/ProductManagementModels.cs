@@ -40,3 +40,5 @@ public sealed record ManagedProductSummary(
 public sealed record CreateProductResult(bool Succeeded, Guid? ProductId, IReadOnlyList<string> Errors);
 
 public sealed record ProductStateResult(bool Succeeded, IReadOnlyList<string> Errors);
+
+public sealed record ProductDeleteResult(bool Succeeded, bool Deleted, IReadOnlyList<string> Errors);

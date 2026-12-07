@@ -1,8 +1,8 @@
 @page "/app/estado-resultados"
 @layout AdminLayout
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy = AppPolicies.ManageFinance)]
-@inject IIncomeStatementService Statements
 
 <PageTitle>Estado de resultados | Tentación Sana</PageTitle>
 
@@ -38,9 +38,9 @@ else
         </dl>
     </section>
 
-    @if (_report.ProductionsWithoutCalculatedCost > 0)
+    @if (_report.SalesWithoutCalculatedCost > 0)
     {
-        <p class="cost-warning"><strong>Revisa los costos:</strong> @_report.ProductionsWithoutCalculatedCost lote(s) producido(s) no tienen un costo calculado y podrían aumentar la utilidad mostrada.</p>
+        <p class="cost-warning"><strong>Revisa los costos:</strong> @_report.SalesWithoutCalculatedCost venta(s) no tienen costo calculado (sus lotes no tienen costo), así que la utilidad mostrada puede ser mayor a la real.</p>
     }
 
     <section class="statement-sheet" aria-label="Detalle del estado de resultados">
@@ -62,7 +62,11 @@ else
 
         <div class="statement-group">
             <h2>Costos</h2>
-            <div class="statement-row"><span>Costo de la producción del período</span><strong>(@Money(_report.ProductionCost))</strong></div>
+            <div class="statement-row"><span>Costo de lo vendido</span><strong>(@Money(_report.CostOfGoodsSold))</strong></div>
+            @if (_report.GiveawayCost != 0)
+            {
+                <div class="statement-row"><span>Reposiciones, degustaciones y mermas</span><strong>(@Money(_report.GiveawayCost))</strong></div>
+            }
             @if (_report.OtherDirectCosts != 0)
             {
                 <div class="statement-row"><span>Otros costos directos</span><strong>(@Money(_report.OtherDirectCosts))</strong></div>
@@ -101,7 +105,12 @@ else
         <div>
             <small>Movimiento de inventario</small>
             <strong>@Money(_report.InventoryPurchases)</strong>
-            <p>Compras de insumos. El costo se reconoce cuando esos insumos se consumen al registrar producción.</p>
+            <p>Compras de insumos. No es un gasto todavía: esos insumos pasan a la producción y su costo se cuenta cuando el producto se vende.</p>
+        </div>
+        <div>
+            <small>Producción del período</small>
+            <strong>@Money(_report.ProducedCost)</strong>
+            <p>Costo de lo que se produjo. Entra al inventario y se cuenta como costo recién cuando se vende o se regala.</p>
         </div>
         <div>
             <small>Inversión en equipos</small>
@@ -145,4 +154,9 @@ else
     }
 
     private static string Money(decimal amount) => $"Bs {amount:N2}";
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IIncomeStatementService Statements => Scoped<IIncomeStatementService>();
 }

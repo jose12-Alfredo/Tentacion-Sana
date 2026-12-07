@@ -16,7 +16,7 @@ public sealed class CashMovement
     public string Category { get; private set; } = "";
     public decimal Amount { get; private set; }
     public Guid? PaymentId { get; private set; }
-    public Guid? SupplyPurchaseId { get; private set; }
+    public Guid? SupplyPurchaseReceiptId { get; private set; }
     public Guid? CashPayableId { get; private set; }
     public Guid? TransferId { get; private set; }
     public Guid? AccountingAccountId { get; private set; }
@@ -29,7 +29,7 @@ public sealed class CashMovement
 
     public static CashMovement Create(CashAccount account, CashDirection direction, CashSource source, DateTimeOffset occurredAtUtc,
         string detail, decimal amount, string publicId, string fileName, string format, long bytes, Guid userId,
-        DateTimeOffset registeredAtUtc, Guid? paymentId = null, Guid? supplyPurchaseId = null, string category = "", Guid? transferId = null,
+        DateTimeOffset registeredAtUtc, Guid? paymentId = null, Guid? supplyPurchaseReceiptId = null, string category = "", Guid? transferId = null,
         Guid? accountingAccountId = null, Guid? cashPayableId = null)
     {
         if (string.IsNullOrWhiteSpace(detail)) throw new ArgumentException("El detalle es obligatorio.");
@@ -37,7 +37,7 @@ public sealed class CashMovement
         if (source != CashSource.BalanceMigrationAdjustment && string.IsNullOrWhiteSpace(publicId)) throw new ArgumentException("La foto del respaldo es obligatoria.");
         return new CashMovement { Id = Guid.NewGuid(), Account = account, Direction = direction, Source = source,
             OccurredAtUtc = occurredAtUtc, Detail = detail.Trim(), Category = category.Trim(), Amount = decimal.Round(amount, 2), PaymentId = paymentId, TransferId=transferId, AccountingAccountId=accountingAccountId,
-            SupplyPurchaseId = supplyPurchaseId, CashPayableId = cashPayableId, EvidencePublicId = publicId, EvidenceFileName = Path.GetFileName(fileName),
+            SupplyPurchaseReceiptId = supplyPurchaseReceiptId, CashPayableId = cashPayableId, EvidencePublicId = publicId, EvidenceFileName = Path.GetFileName(fileName),
             EvidenceFormat = format, EvidenceBytes = bytes, RegisteredByUserId = userId, RegisteredAtUtc = registeredAtUtc };
     }
 
@@ -70,7 +70,7 @@ public sealed class CashMovement
 
     public void CorrectInventoryPurchase(DateTimeOffset occurredAtUtc, string detail, decimal amount)
     {
-        if (Source != CashSource.InventoryPurchase || SupplyPurchaseId is null) throw new InvalidOperationException("El movimiento no corresponde a una compra de inventario.");
+        if (Source != CashSource.InventoryPurchase || SupplyPurchaseReceiptId is null) throw new InvalidOperationException("El movimiento no corresponde a una compra de inventario.");
         ValidateCorrection(detail, amount);
         OccurredAtUtc = occurredAtUtc;
         Detail = detail.Trim();
@@ -109,7 +109,7 @@ public sealed class CashPayable
 {
     private CashPayable() { }
     public Guid Id { get; private set; }
-    public Guid SupplyPurchaseId { get; private set; }
+    public Guid SupplyPurchaseReceiptId { get; private set; }
     public string PersonName { get; private set; } = "";
     public decimal Amount { get; private set; }
     public PayableStatus Status { get; private set; }
@@ -122,12 +122,12 @@ public sealed class CashPayable
     public long EvidenceBytes { get; private set; }
     public DateTimeOffset CreatedAtUtc { get; private set; }
     public Guid CreatedByUserId { get; private set; }
-    public static CashPayable Create(Guid purchaseId, string person, decimal amount, string publicId, string fileName, string format, long bytes, Guid userId, DateTimeOffset now)
+    public static CashPayable Create(Guid purchaseReceiptId, string person, decimal amount, string publicId, string fileName, string format, long bytes, Guid userId, DateTimeOffset now)
     {
         if (string.IsNullOrWhiteSpace(person)) throw new ArgumentException("Indica la persona que realizó la rendición.");
         if (amount <= 0) throw new ArgumentException("El monto de la rendición debe ser mayor que cero.");
         if (string.IsNullOrWhiteSpace(publicId)) throw new ArgumentException("La foto de la rendición es obligatoria.");
-        return new() { Id = Guid.NewGuid(), SupplyPurchaseId = purchaseId, PersonName = person.Trim(), Amount = decimal.Round(amount, 2), Status = PayableStatus.Pending, EvidencePublicId=publicId,EvidenceFileName=Path.GetFileName(fileName),EvidenceFormat=format,EvidenceBytes=bytes,CreatedAtUtc = now, CreatedByUserId = userId };
+        return new() { Id = Guid.NewGuid(), SupplyPurchaseReceiptId = purchaseReceiptId, PersonName = person.Trim(), Amount = decimal.Round(amount, 2), Status = PayableStatus.Pending, EvidencePublicId=publicId,EvidenceFileName=Path.GetFileName(fileName),EvidenceFormat=format,EvidenceBytes=bytes,CreatedAtUtc = now, CreatedByUserId = userId };
     }
     public void ApplyPayment(decimal amount)
     {

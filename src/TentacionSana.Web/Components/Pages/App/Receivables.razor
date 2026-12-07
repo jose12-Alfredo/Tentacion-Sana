@@ -1,9 +1,8 @@
 @page "/app/cuentas-por-cobrar"
 @layout AdminLayout
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy=AppPolicies.ManageFinance)]
-@inject IReceivablesService AccountService
-@inject IDeliveryService DeliveryService
 @inject AuthenticationStateProvider Auth
 @inject IJSRuntime JS
 @inject ILogger<Receivables> Logger
@@ -15,7 +14,7 @@
     <time datetime="@DateTime.Today.ToString("yyyy-MM-dd")">@DateTime.Today.ToString("dddd, dd 'de' MMMM 'de' yyyy")</time>
 </header>
 
-@if (_message is not null) { <div class="status-message @(_isError ? "error" : null)" role="status">@_message</div> }
+@if (_message is not null) { <div class="status-message @(_isError ? "error" : null)" role="status" data-toast="@(_isError ? "error" : "success")">@_message</div> }
 
 @if (_overview is null)
 {
@@ -33,12 +32,17 @@ else
 
     <section class="receivable-filters" aria-label="Filtros">
         <label class="search-field"><span>Buscar</span><input @bind="_search" @bind:event="oninput" placeholder="Responsable, cliente, sucursal o pedido" /></label>
+        <button type="button" class="filters-toggle" aria-expanded="@(_showFilters ? "true" : "false")" aria-controls="receivable-filter-fields" @onclick="() => _showFilters = !_showFilters">
+            <span>Filtros@(ActiveFilterCount > 0 ? $" · {ActiveFilterCount} activo(s)" : "")</span><b aria-hidden="true">@(_showFilters ? "▴" : "▾")</b>
+        </button>
+        <div id="receivable-filter-fields" class="filter-fields @(_showFilters ? "open" : null)">
         <label><span>Cliente</span><select value="@_customer" @onchange="ChangeCustomer"><option value="All">Todos los clientes</option>@foreach (var customer in CustomerOptions) { <option value="@customer">@customer</option> }</select></label>
         <label><span>Sucursal</span><select @bind="_branch"><option value="All">Todas las sucursales</option>@foreach (var branch in BranchOptions) { <option value="@branch">@branch</option> }</select></label>
         <label><span>Estado</span><select @bind="_status"><option value="All">Todos</option><option value="Unpaid">Sin pago</option><option value="Partial">Parcial</option><option value="Paid">Pagado</option><option value="Overdue">Vencido</option></select></label>
         <label><span>Antig&uuml;edad</span><select @bind="_age"><option value="All">Todas</option><option value="0-3">0-3 d&iacute;as</option><option value="4-7">4-7 d&iacute;as</option><option value="8+">+7 d&iacute;as</option></select></label>
+        </div>
     </section>
-    <section class="account-controls" aria-label="Cuentas de cobro">
+    <section class="account-controls @(_showFilters ? "open" : null)" aria-label="Cuentas de cobro">
         <div class="account-tabs" role="group" aria-label="Tipo de cuenta">
             @foreach (var type in new[] { ("All", "Todos"), ("Central", "Central"), ("Franchise", "Franquicias"), ("Independent", "Otras cuentas") })
             {
@@ -100,7 +104,7 @@ else
             <header><div><span>COBRO</span><h2 id="payment-title">@(_paymentResult is null ? "Registrar pago" : "Pago registrado")</h2></div><button class="close-button" @onclick="ClosePayment" aria-label="Cerrar">&times;</button></header>
             @if (_paymentResult is not null)
             {
-                <div class="payment-success"><h3>Pago registrado correctamente.</h3><dl><div><dt>Pago recibido</dt><dd>@Money(_paymentResult.Amount)</dd></div><div><dt>Saldo de la selección</dt><dd>@Money(Math.Max(0, SelectedPaymentBalance - _paymentResult.Amount))</dd></div><div><dt>Saldo total del responsable</dt><dd>@Money(_paymentResult.CurrentBalance)</dd></div></dl><ul>@foreach (var application in _paymentResult.Applications) { <li>#@application.OrderNumber · @_paymentPayer.Orders.FirstOrDefault(x => x.OrderId == application.OrderId)?.Branch · @Money(application.Amount)</li> }</ul></div>
+                <div class="payment-success"><h3 data-toast="success">Pago registrado correctamente.</h3><dl><div><dt>Pago recibido</dt><dd>@Money(_paymentResult.Amount)</dd></div><div><dt>Saldo de la selección</dt><dd>@Money(Math.Max(0, SelectedPaymentBalance - _paymentResult.Amount))</dd></div><div><dt>Saldo total del responsable</dt><dd>@Money(_paymentResult.CurrentBalance)</dd></div></dl><ul>@foreach (var application in _paymentResult.Applications) { <li>#@application.OrderNumber · @_paymentPayer.Orders.FirstOrDefault(x => x.OrderId == application.OrderId)?.Branch · @Money(application.Amount)</li> }</ul></div>
                 <div class="modal-actions"><button @onclick="GenerateAfterPaymentAsync" disabled="@_saving">Generar reporte PDF</button><button class="secondary" @onclick="ClosePayment">Volver a cuenta</button></div>
             }
             else
@@ -251,6 +255,8 @@ else
     private void CloseHistoryPhoto() => _historyPhotoUrl = null;
     private ReceivablesOverview? _overview;
     private string _search = string.Empty, _customer = "All", _branch = "All", _status = "All", _age = "All";
+    private bool _showFilters;
+    private int ActiveFilterCount => new[] { _customer, _branch, _status, _age, _accountType, _accountId }.Count(x => x != "All");
     private string? _message; private bool _isError, _saving;
     private PayerAccountItem? _paymentPayer, _reportPayer; private PayerAccountHistory? _history;
     private decimal _paymentAmount; private string _paymentMethod = "Qr", _paymentNotes = string.Empty; private DateTime _paymentDate = DateTime.Today;
@@ -318,7 +324,7 @@ else
 
     private void OpenPayment(PayerAccountItem payer) { _paymentPayer = payer; _paymentMethod = "Qr"; _paymentDate = DeliveryDates.LocalDate(DateTimeOffset.UtcNow); _paymentNotes = string.Empty; _paymentEvidence = null; _requiresSettlement = false; _applyAutomatically = true; _paymentResult = null; _paymentRequestKey = Guid.NewGuid().ToString("N"); _manualAllocations.Clear(); _manualAllocations.AddRange(payer.Orders.Where(x => x.Balance > 0).Select(x => new AllocationInput(x.OrderId, x.OrderNumber, x.Balance))); _selectedPaymentOrderIds.Clear(); SelectPaymentOrders(FilteredOrders(payer).Where(x => x.Balance > 0).Select(x => x.OrderId), true); ClearMessage(); }
     private void ClosePayment() { if (_saving) return; _paymentPayer = null; _paymentResult = null; }
-    private void SelectPaymentEvidence(InputFileChangeEventArgs e) => _paymentEvidence = e.File;
+    private async Task SelectPaymentEvidence(InputFileChangeEventArgs e) => _paymentEvidence = await EvidencePhoto.ShrinkAsync(e.File);
     private async Task SavePaymentAsync()
     {
         if (_paymentPayer is null || _saving) return;
@@ -414,4 +420,10 @@ else
     private sealed record FilterMetrics(decimal TotalPending, int ResponsiblePartiesWithDebt, int PartiallyPaidOrders, int OverdueOrders);
     private sealed record ReportBranchGroup(string Name, IReadOnlyList<ReceivableOrderItem> Orders) { public IReadOnlyList<Guid> OrderIds { get; } = Orders.Select(x => x.OrderId).ToList(); }
     private sealed record ReportCustomerGroup(string Name, IReadOnlyList<ReportBranchGroup> Branches) { public IReadOnlyList<Guid> OrderIds { get; } = Branches.SelectMany(x => x.OrderIds).ToList(); }
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IReceivablesService AccountService => Scoped<IReceivablesService>();
+    private IDeliveryService DeliveryService => Scoped<IDeliveryService>();
 }

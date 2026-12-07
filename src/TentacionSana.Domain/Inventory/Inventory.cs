@@ -56,12 +56,57 @@ public sealed class SupplyBalance
     public void SetAverageUnitCost(decimal? cost){if(cost<0)throw new ArgumentException("El costo promedio no puede ser negativo.");AverageUnitCost=cost is null?null:decimal.Round(cost.Value,6);Version++;}
 }
 
+/// <summary>
+/// Una compra tal como figura en el comprobante: una fecha, un proveedor opcional y un único pago
+/// (egreso de caja o rendición) que cubre todas sus líneas.
+/// </summary>
+public sealed class SupplyPurchaseReceipt
+{
+    public const int MaxLines = 50;
+    public const int MaxSupplierLength = 160;
+
+    private SupplyPurchaseReceipt() { }
+
+    public Guid Id { get; private set; }
+    public DateTimeOffset PurchasedAtUtc { get; private set; }
+    public string? SupplierName { get; private set; }
+    public Guid RegisteredByUserId { get; private set; }
+    public DateTimeOffset CreatedAtUtc { get; private set; }
+
+    public static SupplyPurchaseReceipt Create(DateTimeOffset purchasedAt, string? supplierName, Guid userId, DateTimeOffset now)
+    {
+        var supplier = string.IsNullOrWhiteSpace(supplierName) ? null : supplierName.Trim();
+        if (supplier?.Length > MaxSupplierLength) throw new ArgumentException($"El proveedor no puede superar {MaxSupplierLength} caracteres.");
+        return new() { Id = Guid.NewGuid(), PurchasedAtUtc = purchasedAt, SupplierName = supplier, RegisteredByUserId = userId, CreatedAtUtc = now };
+    }
+
+    public void ChangeDate(DateTimeOffset purchasedAt) => PurchasedAtUtc = purchasedAt;
+
+    /// <summary>Texto del egreso en caja, por ejemplo "Compra de Leche: 11 caja de 1 litro" o "Compra de 3 insumos: …".</summary>
+    public static string Describe(IReadOnlyList<(string Supply, decimal Packages, string Presentation)> lines, string? supplierName = null)
+    {
+        if (lines.Count == 0) throw new ArgumentException("La compra debe tener al menos un insumo.");
+        var supplier = string.IsNullOrWhiteSpace(supplierName) ? "" : $" en {supplierName.Trim()}";
+        var detail = lines.Count == 1
+            ? $"Compra{supplier} de {lines[0].Supply}: {lines[0].Packages:0.####} {lines[0].Presentation}"
+            : $"Compra{supplier} de {lines.Count} insumos: " + string.Join(", ", lines.Select(x => $"{x.Supply} ({x.Packages:0.####} {x.Presentation})"));
+        return detail.Length <= 500 ? detail : detail[..497] + "...";
+    }
+}
+
 public sealed class SupplyPurchase
 {
-    private SupplyPurchase(){} public Guid Id{get;private set;} public Guid SupplyId{get;private set;} public DateTimeOffset PurchasedAtUtc{get;private set;}
+    private SupplyPurchase(){} public Guid Id{get;private set;} public Guid ReceiptId{get;private set;} public Guid SupplyId{get;private set;} public DateTimeOffset PurchasedAtUtc{get;private set;}
     public string PurchasePresentation{get;private set;}=""; public decimal PackageQuantity{get;private set;} public decimal UnitPrice{get;private set;} public decimal BaseQuantityPerPackage{get;private set;}
     public decimal TotalBaseQuantity{get;private set;} public decimal TotalPrice{get;private set;} public Guid RegisteredByUserId{get;private set;}
-    public static SupplyPurchase Create(Guid supplyId,DateTimeOffset purchasedAt,string presentation,decimal packages,decimal unitPrice,decimal basePerPackage,Guid userId)
+    public static SupplyPurchase Create(SupplyPurchaseReceipt receipt,Guid supplyId,string presentation,decimal packages,decimal unitPrice,decimal basePerPackage)
+    {
+        var purchase=Create(supplyId,receipt.PurchasedAtUtc,presentation,packages,unitPrice,basePerPackage,receipt.RegisteredByUserId);
+        purchase.ReceiptId=receipt.Id;
+        return purchase;
+    }
+    public void ChangeDate(DateTimeOffset purchasedAt)=>PurchasedAtUtc=purchasedAt;
+    private static SupplyPurchase Create(Guid supplyId,DateTimeOffset purchasedAt,string presentation,decimal packages,decimal unitPrice,decimal basePerPackage,Guid userId)
     {
         if(string.IsNullOrWhiteSpace(presentation)||presentation.Trim().Length>160)throw new ArgumentException("La presentación comprada es obligatoria.");
         if(packages<=0)throw new ArgumentException("La cantidad comprada debe ser mayor que cero.");

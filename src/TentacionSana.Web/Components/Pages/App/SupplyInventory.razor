@@ -1,9 +1,8 @@
 @page "/app/inventario"
 @layout AdminLayout
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy = AppPolicies.ManageProduction)]
-@inject IInventoryService Inventory
-@inject IOrderManagementService Orders
 @inject AuthenticationStateProvider Auth
 
 <PageTitle>Inventario de insumos | Tentación Sana</PageTitle>
@@ -13,7 +12,7 @@
     <a href="/app/produccion">Registrar producción <span>→</span></a>
 </header>
 
-@if (_message is not null) { <p class="status-message">@_message</p> }
+@if (_message is not null) { <p class="status-message" data-toast="success">@_message</p> }
 @if (_errors.Count > 0) { <div class="error-summary" role="alert">@foreach (var error in _errors) { <p>@error</p> }</div> }
 
 <section class="inventory-summary" aria-label="Resumen del inventario">
@@ -24,7 +23,7 @@
 </section>
 
 <section class="purchase-plan">
-    <header><div><small>Lista calculada</small><h2>Qué hace falta comprar</h2><p>Se calcula con los faltantes de producto terminado de pedidos confirmados. El pedido puede confirmarse aunque falten insumos.</p></div><span class="plan-state">@(_dashboard.Requirements.Any(x => x.Shortage > 0) ? "Requiere compra" : "Producción cubierta")</span></header>
+    <header><div><small>Lista calculada</small><h2>Qué hace falta comprar</h2><p>Se calcula con los faltantes de producto terminado de pedidos confirmados. El pedido puede confirmarse aunque falten insumos.</p></div><div class="plan-actions"><span class="plan-state">@(_dashboard.Requirements.Any(x => x.Shortage > 0) ? "Requiere compra" : "Producción cubierta")</span>@if (ShortageCount > 0) { <button type="button" class="primary" @onclick="AddShortagesToPurchaseAsync">Agregar faltantes a la compra</button> }</div></header>
     @if (_dashboard.ProductsWithoutRecipe.Count > 0)
     {
         <div class="recipe-warning"><strong>No se pudo calcular todo.</strong> Configura la receta de @_dashboard.ProductsWithoutRecipe.Count producto(s): @string.Join(", ", _dashboard.ProductsWithoutRecipe.Select(x => $"{x.Product} ({x.UnitsToProduce} uds)"))</div>
@@ -44,18 +43,49 @@
     }
 </section>
 
-<div class="work-grid">
-    <section class="work-card purchase-card">
-        <header><span class="step">01</span><div><small>Entrada</small><h2>Registrar una compra</h2></div></header>
-        <label>Insumo<select @bind="_purchaseSupplyId" @bind:after="PurchaseSupplyChanged"><option value="">Selecciona</option>@foreach (var item in _dashboard.Supplies) { <option value="@item.Id">@item.Name</option> }</select></label>
-        @if (SelectedPurchaseSupply is not null) { <p class="conversion">Puedes cambiar la presentación solo para esta compra. Todo se convertirá a <strong>@PurchaseUnitText</strong> y se sumará al mismo saldo.</p> }
-        <div class="field-grid purchase-presentation"><label>Fecha<input type="date" @bind="_purchaseDate" /></label><label>Unidad de medida<select @bind="_purchaseUnit"><option value="Gram">Gramos (g)</option><option value="Milliliter">Mililitros (ml)</option><option value="Unit">Unidades</option></select></label><label>Presentación comprada<input @bind="_purchasePresentation" placeholder="Ej.: bolsa de 800 g" /></label><label>Contenido de cada paquete<input type="number" min="0.0001" step="0.0001" @bind="_purchasePackageContent" /><span class="field-unit">@PurchaseUnitText por paquete</span></label></div>
-        <div class="field-grid purchase-amount"><label>Cantidad de paquetes<input type="number" min="0.0001" step="0.0001" @bind="_purchasePackages" /></label><label>Precio por paquete (Bs)<input type="number" min="0" step="0.01" @bind="_purchaseUnitPrice" /></label></div>
-        <div class="field-grid purchase-amount"><label>Forma de pago<select @bind="_purchasePaymentMethod"><option value="">Selecciona</option><option value="Qr">Banco / QR</option><option value="Cash">Caja / efectivo</option><option value="Rendition">Rendición</option></select></label>@if(_purchasePaymentMethod=="Rendition"){<p>La empresa quedará debiendo esta compra al usuario que la registra.</p>}<label>Foto del comprobante<InputFile OnChange="e=>_purchaseEvidence=e.File" accept="image/jpeg,image/png,image/webp" /></label></div>
-        <div class="calculation"><span>Entrada al saldo</span><strong>@Quantity(PurchaseBaseQuantity) @(SelectedPurchaseSupply?.Unit ?? "")</strong><span>Total: Bs @((_purchasePackages * _purchaseUnitPrice).ToString("N2"))</span></div>
-        <button class="primary" @onclick="RegisterPurchaseAsync" disabled="@(_saving || _purchaseSupplyId == Guid.Empty || string.IsNullOrWhiteSpace(_purchasePresentation) || _purchasePackageContent <= 0 || _purchasePackages <= 0 || string.IsNullOrWhiteSpace(_purchasePaymentMethod) || _purchaseEvidence is null)">@(_saving ? "Guardando compra…" : "Registrar compra")</button>
-    </section>
+<section class="purchase-receipt" id="registrar-compra" aria-labelledby="purchase-title">
+    <header>
+        <span class="step">01</span>
+        <div><small>Entrada de insumos</small><h2 id="purchase-title" tabindex="-1" @ref="_purchaseHeading">Registrar compra</h2><p>Un comprobante y un pago para todo lo que compraste. Agrega cada insumo como una línea.</p></div>
+    </header>
 
+    <div class="receipt-fields">
+        <label>Fecha de la compra<input type="date" @bind="_purchaseDate" max="@DateTime.Today.ToString("yyyy-MM-dd")" /></label>
+        <label>Proveedor <span class="optional">opcional</span><input @bind="_purchaseSupplier" maxlength="160" placeholder="Ej.: Hipermaxi, mercado" autocomplete="organization" /></label>
+        <label>Forma de pago<select @bind="_purchasePaymentMethod"><option value="">Selecciona</option><option value="Qr">Banco / QR</option><option value="Cash">Caja / efectivo</option><option value="Rendition">Rendición (lo pagué yo)</option></select></label>
+        <label>Foto del comprobante<InputFile @key="_evidenceInputKey" OnChange="async e => _purchaseEvidence = await EvidencePhoto.ShrinkAsync(e.File)" accept="image/jpeg,image/png,image/webp" /></label>
+    </div>
+    @if (_purchasePaymentMethod == "Rendition") { <p class="receipt-hint">La empresa quedará debiendo el total de esta compra a quien la registra.</p> }
+
+    <div class="purchase-lines">
+        <div class="purchase-line purchase-line-head" aria-hidden="true"><span>Insumo</span><span>Presentación</span><span>Contenido</span><span>Paquetes</span><span>Precio por paquete</span><span>Subtotal</span><span></span></div>
+        @foreach (var line in _purchaseLines)
+        {
+            var supply = SupplyFor(line);
+            var number = _purchaseLines.IndexOf(line) + 1;
+            <div class="purchase-line @(LineProblem(line) is not null && line.SupplyId != Guid.Empty ? "incomplete" : null)" @key="line.Key" role="group" aria-label="Insumo @number">
+                <label class="line-supply"><span class="cell-label">Insumo</span><select @bind="line.SupplyId" @bind:after="() => LineSupplyChanged(line)"><option value="@Guid.Empty">Selecciona un insumo</option>@foreach (var item in _dashboard.Supplies) { <option value="@item.Id">@item.Name</option> }</select></label>
+                <label><span class="cell-label">Presentación</span><input @bind="line.Presentation" placeholder="Ej.: bolsa de 1 kg" disabled="@(supply is null)" /></label>
+                <label class="with-unit"><span class="cell-label">Contenido de cada paquete</span><input type="number" inputmode="decimal" min="0.0001" step="0.0001" @bind="line.Content" disabled="@(supply is null)" /><span class="field-unit">@(supply?.Unit ?? "")</span></label>
+                <label><span class="cell-label">Paquetes</span><input type="number" inputmode="decimal" min="0.0001" step="0.0001" @bind="line.Packages" @bind:event="oninput" disabled="@(supply is null)" /></label>
+                <label class="line-price"><span class="cell-label">Precio por paquete (Bs)</span><input type="number" inputmode="decimal" min="0" step="0.01" @bind="line.UnitPrice" @bind:event="oninput" disabled="@(supply is null)" /></label>
+                <div class="line-subtotal"><span class="cell-label">Subtotal</span><strong>Bs @line.Subtotal.ToString("N2")</strong>@if (supply is not null && line.Content > 0 && line.Packages > 0) { <small>+@Quantity(line.Content * line.Packages) @supply.Unit</small> }</div>
+                <button type="button" class="remove-line" @onclick="() => RemovePurchaseLine(line)" aria-label="Quitar @(supply?.Name ?? $"línea {number}")" disabled="@(_purchaseLines.Count == 1 && supply is null)">✕</button>
+            </div>
+        }
+        <button type="button" class="add-line-button" @onclick="AddPurchaseLine">+ Agregar otro insumo</button>
+    </div>
+
+    <footer class="receipt-footer">
+        <div class="receipt-total"><span>@ValidPurchaseLines.Count @(ValidPurchaseLines.Count == 1 ? "insumo" : "insumos")</span><strong>Total Bs @PurchaseTotal.ToString("N2")</strong></div>
+        <div class="receipt-submit">
+            @if (PurchaseMissing.Count > 0) { <small class="missing">Falta: @string.Join(", ", PurchaseMissing)</small> }
+            <button class="primary" @onclick="RegisterPurchaseAsync" disabled="@(_saving || PurchaseMissing.Count > 0)">@(_saving ? "Guardando compra…" : "Registrar compra")</button>
+        </div>
+    </footer>
+</section>
+
+<div class="work-grid">
     <section class="work-card supply-card">
         <header><span class="step">02</span><div><small>Catálogo</small><h2>Crear un insumo</h2></div></header>
         <label>Nombre<input @bind="_supplyName" placeholder="Ej.: Cocoa Celinda" /></label>
@@ -72,7 +102,7 @@
         <div class="line-heading"><span>Insumo</span><span>Cantidad usada en la tanda</span><span></span></div>
         @foreach (var line in _recipeLines)
         {
-            <div class="recipe-line" @key="line.RowId"><select @bind="line.SupplyId"><option value="">Selecciona un insumo</option>@foreach (var supply in _dashboard.Supplies) { <option value="@supply.Id" disabled="@IsSupplySelectedInAnotherLine(supply.Id, line)">@supply.Name</option> }</select><label><input type="number" min="0.0001" step="0.0001" @bind="line.Quantity" /><span>@UnitFor(line.SupplyId)</span></label><button aria-label="Quitar insumo" @onclick="() => RemoveRecipeLine(line)">×</button></div>
+            <div class="recipe-line" @key="line.RowId"><select @bind="line.SupplyId"><option value="@Guid.Empty">Selecciona un insumo</option>@foreach (var supply in _dashboard.Supplies) { <option value="@supply.Id" disabled="@IsSupplySelectedInAnotherLine(supply.Id, line)">@supply.Name</option> }</select><label><input type="number" min="0.0001" step="0.0001" @bind="line.Quantity" /><span>@UnitFor(line.SupplyId)</span></label><button aria-label="Quitar insumo" @onclick="() => RemoveRecipeLine(line)">×</button></div>
         }
     </div>
     <div class="recipe-actions"><button class="secondary" @onclick="AddRecipeLine">+ Añadir insumo</button><button class="primary" @onclick="SaveRecipeAsync" disabled="@(_saving || _recipeProductId == Guid.Empty)">Guardar nueva versión</button></div>
@@ -113,13 +143,13 @@
 }
 
 <div class="history-grid">
-    <section><header><h2>Últimas compras</h2></header>@if (_dashboard.RecentPurchases.Count == 0) { <div class="empty-state">Aún no hay compras.</div> } else { <div class="table-shell"><table><thead><tr><th>Fecha</th><th>Insumo</th><th>Compra</th><th>Precio/paquete</th><th>Costo por unidad base</th><th>Entrada</th><th>Total</th><th></th></tr></thead><tbody>@foreach (var item in _dashboard.RecentPurchases) { <tr><td>@item.PurchasedAtUtc.ToLocalTime().ToString("dd/MM/yyyy")</td><td><strong>@item.Supply</strong></td><td>@Quantity(item.Packages) × @item.Presentation</td><td>Bs @item.UnitPrice.ToString("N2")</td><td>Bs @((item.UnitPrice / (item.BaseQuantity / item.Packages)).ToString("N4")) / @item.Unit</td><td>@Quantity(item.BaseQuantity) @item.Unit</td><td>Bs @item.TotalPrice.ToString("N2")</td><td><button class="secondary" @onclick="() => OpenPurchaseEdit(item)">Editar</button></td></tr> }</tbody></table></div> }</section>
+    <section><header><h2>Últimas compras</h2></header>@if (_dashboard.RecentPurchases.Count == 0) { <div class="empty-state">Aún no hay compras.</div> } else { <div class="table-shell"><table class="receipt-table"><thead><tr><th>Insumo</th><th>Compra</th><th>Precio/paquete</th><th>Costo por unidad base</th><th>Entrada</th><th>Total</th><th><span class="sr-only">Acciones</span></th></tr></thead>@foreach (var receipt in _dashboard.RecentPurchases) { <tbody class="receipt-group"><tr class="receipt-row"><th colspan="7" scope="rowgroup"><span><strong>@receipt.PurchasedAtUtc.ToLocalTime().ToString("dd/MM/yyyy")</strong>@if (!string.IsNullOrWhiteSpace(receipt.Supplier)) { <span>· @receipt.Supplier</span> }<span>· @receipt.PaymentMethod</span><span>· @receipt.Lines.Count @(receipt.Lines.Count == 1 ? "insumo" : "insumos")</span></span><strong>Bs @receipt.Total.ToString("N2")</strong></th></tr>@foreach (var item in receipt.Lines) { <tr><td><strong>@item.Supply</strong></td><td>@Quantity(item.Packages) × @item.Presentation</td><td>Bs @item.UnitPrice.ToString("N2")</td><td>Bs @((item.UnitPrice / (item.BaseQuantity / item.Packages)).ToString("N4")) / @item.Unit</td><td>@Quantity(item.BaseQuantity) @item.Unit</td><td>Bs @item.TotalPrice.ToString("N2")</td><td><button class="secondary" @onclick="() => OpenPurchaseEdit(item)" aria-label="Corregir @item.Supply">Editar</button></td></tr> }</tbody> }</table></div> }</section>
     <section><header><h2>Movimientos de insumos</h2></header>@if (_dashboard.RecentMovements.Count == 0) { <div class="empty-state">Aún no hay movimientos.</div> } else { <div class="movement-list">@foreach (var item in _dashboard.RecentMovements.Take(12)) { <article><div><strong>@item.Supply</strong><small>@item.Kind · @item.AtUtc.ToLocalTime().ToString("dd/MM HH:mm")</small></div><span class="@(item.Quantity < 0 ? "out" : "in")">@(item.Quantity > 0 ? "+" : "")@Quantity(item.Quantity) @item.Unit</span></article> }</div> }</section>
 </div>
 
 @if (_editPurchase is not null)
 {
-    <div class="modal-backdrop" @onclick="ClosePurchaseEdit"><section class="count-dialog edit-dialog" role="dialog" aria-modal="true" @onclick:stopPropagation><header><div><small>Corregir compra</small><h2>@_editPurchase.Supply</h2></div><button @onclick="ClosePurchaseEdit">×</button></header><p>Verifica especialmente si escribiste el total en “precio por paquete”. La corrección ajustará el inventario y el egreso o rendición vinculada. Los lotes ya producidos conservan su costo hasta que un administrador lo recalcule.</p>@if (_errors.Count > 0) { <div class="modal-errors">@foreach (var error in _errors) { <span>@error</span> }</div> }<label>Fecha<input type="date" @bind="_editPurchaseDate" /></label><label>Presentación comprada<input @bind="_editPurchasePresentation" /></label><label>Contenido de cada paquete<input type="number" min="0.0001" step="0.0001" @bind="_editPurchasePackageContent" /><span class="field-unit">@_editPurchase.Unit por paquete</span></label><label>Cantidad de paquetes<input type="number" min="0.0001" step="0.0001" @bind="_editPurchasePackages" /></label><label>Costo por @_editPurchase.Unit (Bs)<input type="number" min="0.000001" step="0.000001" @bind="_editPurchaseBaseUnitCost" /></label><div class="calculation"><span>Precio calculado por paquete</span><strong>Bs @EditPurchasePackagePrice.ToString("N4")</strong><span>Entrada: @Quantity(_editPurchasePackages * _editPurchasePackageContent) @_editPurchase.Unit · Total: Bs @EditPurchaseTotal.ToString("N2")</span></div><label>Motivo de la corrección<input @bind="_editPurchaseReason" placeholder="Ej.: se registró el total como precio por paquete" /></label><footer><button class="secondary" @onclick="ClosePurchaseEdit">Cancelar</button><button class="primary" @onclick="SavePurchaseEditAsync" disabled="@(_saving || _editPurchasePackageContent <= 0 || _editPurchasePackages <= 0 || _editPurchaseBaseUnitCost <= 0 || string.IsNullOrWhiteSpace(_editPurchasePresentation) || string.IsNullOrWhiteSpace(_editPurchaseReason))">@(_saving ? "Guardando…" : "Guardar corrección")</button></footer></section></div>
+    <div class="modal-backdrop" @onclick="ClosePurchaseEdit"><section class="count-dialog edit-dialog" role="dialog" aria-modal="true" @onclick:stopPropagation><header><div><small>Corregir compra</small><h2>@_editPurchase.Supply</h2></div><button @onclick="ClosePurchaseEdit" aria-label="Cerrar">×</button></header><p>Verifica especialmente si escribiste el total en “precio por paquete”. La corrección ajustará el inventario y el egreso o rendición vinculada. Los lotes ya producidos conservan su costo hasta que un administrador lo recalcule. Si la compra tiene varios insumos, la fecha se cambia en toda la compra y el pago se recalcula con el nuevo total.</p>@if (_errors.Count > 0) { <div class="modal-errors">@foreach (var error in _errors) { <span>@error</span> }</div> }<label>Fecha<input type="date" @bind="_editPurchaseDate" /></label><label>Presentación comprada<input @bind="_editPurchasePresentation" /></label><label>Contenido de cada paquete<input type="number" min="0.0001" step="0.0001" @bind="_editPurchasePackageContent" /><span class="field-unit">@_editPurchase.Unit por paquete</span></label><label>Cantidad de paquetes<input type="number" min="0.0001" step="0.0001" @bind="_editPurchasePackages" /></label><label>Costo por @_editPurchase.Unit (Bs)<input type="number" min="0.000001" step="0.000001" @bind="_editPurchaseBaseUnitCost" /></label><div class="calculation"><span>Precio calculado por paquete</span><strong>Bs @EditPurchasePackagePrice.ToString("N4")</strong><span>Entrada: @Quantity(_editPurchasePackages * _editPurchasePackageContent) @_editPurchase.Unit · Total: Bs @EditPurchaseTotal.ToString("N2")</span></div><label>Motivo de la corrección<input @bind="_editPurchaseReason" placeholder="Ej.: se registró el total como precio por paquete" /></label><footer><button class="secondary" @onclick="ClosePurchaseEdit">Cancelar</button><button class="primary" @onclick="SavePurchaseEditAsync" disabled="@(_saving || _editPurchasePackageContent <= 0 || _editPurchasePackages <= 0 || _editPurchaseBaseUnitCost <= 0 || string.IsNullOrWhiteSpace(_editPurchasePresentation) || string.IsNullOrWhiteSpace(_editPurchaseReason))">@(_saving ? "Guardando…" : "Guardar corrección")</button></footer></section></div>
 }
 
 @if (_editEntryPrice is not null)
@@ -133,15 +163,13 @@
     private readonly List<string> _errors = [];
     private string? _message;
     private bool _saving;
-    private Guid _purchaseSupplyId;
     private DateTime _purchaseDate = DateTime.Today;
-    private decimal _purchasePackages = 1;
-    private decimal _purchaseUnitPrice;
-    private string _purchasePresentation = "";
-    private decimal _purchasePackageContent;
-    private string _purchaseUnit = "Gram";
+    private string _purchaseSupplier = "";
     private string _purchasePaymentMethod = "";
     private IBrowserFile? _purchaseEvidence;
+    private int _evidenceInputKey;
+    private ElementReference _purchaseHeading;
+    private readonly List<PurchaseLineDraft> _purchaseLines = [new()];
     private string _supplyName = "";
     private string _supplyUnit = "Gram";
     private string _supplyPresentation = "";
@@ -175,10 +203,7 @@
     private decimal EditPurchaseTotal => _editPurchasePackages * EditPurchasePackagePrice;
     private int ShortageCount => _dashboard.Requirements.Count(x => x.Shortage > 0);
     private decimal EstimatedPurchase => _dashboard.Requirements.Sum(x => x.EstimatedCost ?? 0);
-    private SupplyStockItem? SelectedPurchaseSupply => _dashboard.Supplies.FirstOrDefault(x => x.Id == _purchaseSupplyId);
-    private decimal PurchaseBaseQuantity => _purchasePackageContent * _purchasePackages;
     private string NewSupplyUnitText => _supplyUnit switch { "Gram" => "gramos por presentación", "Milliliter" => "ml por presentación", "Unit" => "unidades por presentación", _ => "" };
-    private string PurchaseUnitText => _purchaseUnit switch { "Gram" => "g", "Milliliter" => "ml", "Unit" => "unid.", _ => "" };
     private string EditUnitText => _editUnit switch { "Gram" => "g", "Milliliter" => "ml", "Unit" => "unid.", _ => "" };
 
     protected override async Task OnInitializedAsync() { _products = await Orders.ProductOptionsAsync(); await ReloadAsync(); }
@@ -196,60 +221,96 @@
     private void CloseCostHistory() => _costHistory = null;
     private async Task<Guid> UserIdAsync() { var state = await Auth.GetAuthenticationStateAsync(); return Guid.Parse(state.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value); }
     private void ResetFeedback() { _errors.Clear(); _message = null; }
-    private void PurchaseSupplyChanged() { if (SelectedPurchaseSupply is null) { _purchasePresentation = ""; _purchasePackageContent = 0; return; } _purchasePresentation = SelectedPurchaseSupply.PurchasePresentation; _purchasePackageContent = SelectedPurchaseSupply.BaseQuantityPerPackage; _purchaseUnit = SelectedPurchaseSupply.Unit switch { "g" => "Gram", "ml" => "Milliliter", _ => "Unit" }; }
+    private SupplyStockItem? SupplyFor(PurchaseLineDraft line) => _dashboard.Supplies.FirstOrDefault(x => x.Id == line.SupplyId);
+    private static string? LineProblem(PurchaseLineDraft line) =>
+        line.SupplyId == Guid.Empty ? "elige el insumo"
+        : string.IsNullOrWhiteSpace(line.Presentation) ? "presentación"
+        : line.Content <= 0 ? "contenido del paquete"
+        : line.Packages <= 0 ? "cantidad de paquetes"
+        : line.UnitPrice < 0 ? "precio" : null;
+    private List<PurchaseLineDraft> ValidPurchaseLines => _purchaseLines.Where(x => LineProblem(x) is null).ToList();
+    private decimal PurchaseTotal => ValidPurchaseLines.Sum(x => x.Subtotal);
+    private List<string> PurchaseMissing
+    {
+        get
+        {
+            var missing = new List<string>();
+            var started = _purchaseLines.Where(x => x.SupplyId != Guid.Empty).ToList();
+            if (started.Count == 0) missing.Add("al menos un insumo");
+            foreach (var line in started) if (LineProblem(line) is { } problem) missing.Add($"{problem} de {SupplyFor(line)?.Name}");
+            if (started.Count > 0 && PurchaseTotal <= 0) missing.Add("precio");
+            if (string.IsNullOrWhiteSpace(_purchasePaymentMethod)) missing.Add("forma de pago");
+            if (_purchaseEvidence is null) missing.Add("foto del comprobante");
+            return missing;
+        }
+    }
+    private void LineSupplyChanged(PurchaseLineDraft line)
+    {
+        var supply = SupplyFor(line);
+        line.Presentation = supply?.PurchasePresentation ?? "";
+        line.Content = supply?.BaseQuantityPerPackage ?? 0;
+        line.UnitPrice = supply?.LastUnitPrice is { } price ? decimal.Round(price, 2) : 0;
+        if (_purchaseLines[^1] == line && supply is not null) _purchaseLines.Add(new());
+    }
+    private void AddPurchaseLine() { if (_purchaseLines.All(x => x.SupplyId != Guid.Empty)) _purchaseLines.Add(new()); }
+    private void RemovePurchaseLine(PurchaseLineDraft line)
+    {
+        _purchaseLines.Remove(line);
+        if (_purchaseLines.Count == 0 || _purchaseLines[^1].SupplyId != Guid.Empty) _purchaseLines.Add(new());
+    }
+    private async Task AddShortagesToPurchaseAsync()
+    {
+        ResetFeedback();
+        _purchaseLines.RemoveAll(x => x.SupplyId == Guid.Empty);
+        foreach (var item in _dashboard.Requirements.Where(x => x.Shortage > 0 && x.PackagesToBuy > 0))
+        {
+            if (_purchaseLines.Any(x => x.SupplyId == item.SupplyId)) continue;
+            _purchaseLines.Add(new()
+            {
+                SupplyId = item.SupplyId, Presentation = item.PurchasePresentation, Content = item.BaseQuantityPerPackage, Packages = item.PackagesToBuy,
+                UnitPrice = item.EstimatedCost is { } cost ? decimal.Round(cost / item.PackagesToBuy, 2) : 0
+            });
+        }
+        _purchaseLines.Add(new());
+        _message = "Agregamos los insumos faltantes a la compra. Revisa cantidades y precios reales antes de registrarla.";
+        await Task.Yield();
+        await _purchaseHeading.FocusAsync();
+    }
     private async Task RegisterPurchaseAsync()
     {
         ResetFeedback();
-        var supply = SelectedPurchaseSupply;
-        if (supply is null) { _errors.Add("Selecciona el insumo comprado."); return; }
+        if (PurchaseMissing.Count > 0) { _errors.Add($"Completa la compra: {string.Join(", ", PurchaseMissing)}."); return; }
+        var lines = ValidPurchaseLines;
         var purchasedAt = new DateTimeOffset(_purchaseDate).ToUniversalTime();
-        var presentation = _purchasePresentation;
-        var packageContent = _purchasePackageContent;
-        var packages = _purchasePackages;
-        var unitPrice = _purchaseUnitPrice;
-        var baseQuantity = PurchaseBaseQuantity;
-        var unit = PurchaseUnitText;
         _saving = true;
         try
         {
-            if(_purchaseEvidence is null){_errors.Add("La foto del comprobante es obligatoria.");return;}
-            await using var evidenceContent=_purchaseEvidence.OpenReadStream(10*1024*1024);
-            var result = await Inventory.RegisterPurchaseAsync(new(_purchaseSupplyId, purchasedAt, _purchaseUnit, presentation, packageContent, packages, unitPrice,_purchasePaymentMethod,evidenceContent,_purchaseEvidence.Name,_purchaseEvidence.ContentType,_purchaseEvidence.Size), await UserIdAsync());
+            await using var evidenceContent = _purchaseEvidence!.OpenReadStream(10 * 1024 * 1024);
+            var command = new PurchaseCommand(purchasedAt, _purchaseSupplier, _purchasePaymentMethod,
+                lines.Select(x => new PurchaseLineCommand(x.SupplyId, x.Presentation, x.Content, x.Packages, x.UnitPrice)).ToList(),
+                evidenceContent, _purchaseEvidence.Name, _purchaseEvidence.ContentType, _purchaseEvidence.Size);
+            var result = await Inventory.RegisterPurchaseAsync(command, await UserIdAsync());
             if (!result.Succeeded) { _errors.AddRange(result.Errors); return; }
-            ApplyPurchaseLocally(result.Id!.Value, supply, purchasedAt, presentation, packages, unitPrice, baseQuantity, unit);
-            _message = $"Compra registrada. El saldo aumentó en {Quantity(baseQuantity)} {unit}.";
-            _purchasePackages = 1;
-            _purchaseUnitPrice = 0;
-            _purchasePaymentMethod = ""; _purchaseEvidence = null;
+            _message = $"Compra registrada: {lines.Count} {(lines.Count == 1 ? "insumo" : "insumos")} por Bs {lines.Sum(x => x.Subtotal):N2}. El saldo de inventario ya está actualizado.";
+            _purchaseLines.Clear(); _purchaseLines.Add(new());
+            _purchaseSupplier = ""; _purchasePaymentMethod = ""; _purchaseEvidence = null; _evidenceInputKey++;
+            await ReloadAsync();
         }
         catch
         {
-            _errors.Add("No se pudo registrar la compra. La pantalla quedó habilitada para que vuelvas a intentarlo.");
+            _errors.Add("No se pudo registrar la compra. Tus datos siguen en pantalla para que vuelvas a intentarlo.");
         }
         finally { _saving = false; }
     }
-    private void ApplyPurchaseLocally(Guid purchaseId,SupplyStockItem supply,DateTimeOffset purchasedAt,string presentation,decimal packages,decimal unitPrice,decimal baseQuantity,string unit)
+    private sealed class PurchaseLineDraft
     {
-        var newStock = supply.Stock + baseQuantity;
-        var purchasedUnitCost = unitPrice / (_purchasePackageContent <= 0 ? supply.BaseQuantityPerPackage : _purchasePackageContent);
-        var averageUnitCost = newStock <= 0 ? supply.AverageUnitCost : supply.Stock <= 0 ? purchasedUnitCost : (supply.Stock * (supply.AverageUnitCost ?? 0) + baseQuantity * purchasedUnitCost) / newStock;
-        var updatedSupply = supply with { Unit = unit, Stock = newStock, PackageEquivalent = newStock / supply.BaseQuantityPerPackage, LastUnitPrice = unitPrice, LastPurchaseAtUtc = purchasedAt, AverageUnitCost = averageUnitCost };
-        var requirements = _dashboard.Requirements.Select(item =>
-        {
-            if (item.SupplyId != supply.Id) return item;
-            var shortage = Math.Max(0, item.Required - newStock);
-            var packagesToBuy = shortage == 0 ? 0 : Math.Ceiling(shortage / item.BaseQuantityPerPackage);
-            return item with { Unit = unit, Stock = newStock, Shortage = shortage, PackagesToBuy = packagesToBuy, EstimatedCost = packagesToBuy * unitPrice };
-        }).ToList();
-        var purchase = new SupplyPurchaseItem(purchaseId, supply.Name, purchasedAt, packages, presentation, baseQuantity, unit, unitPrice, packages * unitPrice, "Tú");
-        var movement = new SupplyMovementItem(purchaseId, supply.Name, unit, "Compra", baseQuantity, $"Compra de {Quantity(packages)} {presentation}", DateTimeOffset.UtcNow);
-        _dashboard = _dashboard with
-        {
-            Supplies = _dashboard.Supplies.Select(x => x.Id == supply.Id ? updatedSupply : x).ToList(),
-            Requirements = requirements,
-            RecentPurchases = [purchase, .. _dashboard.RecentPurchases.Take(19)],
-            RecentMovements = [movement, .. _dashboard.RecentMovements.Take(29)]
-        };
+        public Guid Key { get; } = Guid.NewGuid();
+        public Guid SupplyId { get; set; }
+        public string Presentation { get; set; } = "";
+        public decimal Content { get; set; }
+        public decimal Packages { get; set; } = 1;
+        public decimal UnitPrice { get; set; }
+        public decimal Subtotal => decimal.Round(Packages * UnitPrice, 2);
     }
     private async Task CreateSupplyAsync() { ResetFeedback(); _saving = true; var result = await Inventory.CreateSupplyAsync(new(_supplyName, _supplyUnit, _supplyPresentation, _supplyPackageContent), await UserIdAsync()); _saving = false; if (!result.Succeeded) { _errors.AddRange(result.Errors); return; } _message = $"Insumo {_supplyName.Trim()} creado."; _supplyName = _supplyPresentation = ""; _supplyPackageContent = 1; await ReloadAsync(); }
     private async Task LoadRecipeAsync() { _recipeLines.Clear(); _loadedRecipe = _recipeProductId == Guid.Empty ? null : await Inventory.GetRecipeAsync(_recipeProductId); if (_loadedRecipe is null) { _recipeName = _products.FirstOrDefault(x => x.Id == _recipeProductId)?.Name is { } name ? $"Receta de {name}" : ""; _recipeYield = 5; AddRecipeLine(); } else { _recipeName = _loadedRecipe.Name; _recipeYield = _loadedRecipe.YieldQuantity; _recipeLines.AddRange(_loadedRecipe.Lines.Select(x => new RecipeLineDraft { SupplyId = x.SupplyId, Quantity = x.RequiredQuantity })); } }
@@ -376,7 +437,7 @@
         {
             Supplies = _dashboard.Supplies.Select(x => x.Id == original.Id ? updated : x).OrderBy(x => x.Name).ToList(),
             Requirements = requirements,
-            RecentPurchases = _dashboard.RecentPurchases.Select(x => x.Supply == original.Name ? x with { Supply = name } : x).ToList(),
+            RecentPurchases = _dashboard.RecentPurchases.Select(receipt => receipt with { Lines = receipt.Lines.Select(x => x.Supply == original.Name ? x with { Supply = name } : x).ToList() }).ToList(),
             RecentMovements = _dashboard.RecentMovements.Select(x => x.Supply == original.Name ? x with { Supply = name, Unit = unit } : x).ToList()
         };
     }
@@ -443,4 +504,10 @@
         public Guid SupplyId { get; set; }
         public decimal Quantity { get; set; }
     }
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IInventoryService Inventory => Scoped<IInventoryService>();
+    private IOrderManagementService Orders => Scoped<IOrderManagementService>();
 }

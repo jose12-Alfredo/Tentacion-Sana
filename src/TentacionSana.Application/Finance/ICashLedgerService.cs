@@ -29,7 +29,7 @@ public sealed record CashEvidenceContentResult(bool Succeeded, byte[]? Content, 
 public sealed record CashMovementItem(Guid Id, string Account, string Direction, string Source, string Category, DateTimeOffset OccurredAtUtc, string Detail, decimal Amount,Guid? TransferId,Guid? AccountingAccountId);
 public sealed record CashPayableItem(Guid Id, string Person, decimal Amount, DateTimeOffset CreatedAtUtc, string Status);
 public sealed record PayableUserItem(Guid UserId, string Name, decimal Total, decimal Paid, decimal Balance);
-public sealed record PayablePurchaseItem(Guid Id, Guid UserId, Guid SupplyPurchaseId, string SupplyName, DateTimeOffset PurchasedAtUtc, decimal Amount, decimal Paid, decimal Balance);
+public sealed record PayablePurchaseItem(Guid Id, Guid UserId, Guid PurchaseReceiptId, string SupplyName, DateTimeOffset PurchasedAtUtc, decimal Amount, decimal Paid, decimal Balance);
 public sealed record PayablePaymentItem(Guid Id, Guid PayableId, DateTimeOffset PaidAtUtc, string Account, decimal Amount);
 public sealed record PayablesOverview(IReadOnlyList<PayableUserItem> Users, IReadOnlyList<PayablePurchaseItem> Purchases, IReadOnlyList<PayablePaymentItem> Payments);
 public sealed record RepayPayableCommand(Guid PayableId, string Account, decimal Amount, DateTimeOffset PaidAtUtc, Stream EvidenceContent, string EvidenceFileName, string EvidenceContentType, long EvidenceLength);

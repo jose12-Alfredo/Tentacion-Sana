@@ -1,19 +1,15 @@
 @page "/app/mis-entregas"
 @layout AdminLayout
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy=AppPolicies.ManageDeliveries)]
-@inject IDeliveryService Service
-@inject IDeliveryEvidenceService EvidenceService
-@inject IInventoryService InventoryService
-@inject IDeliveryPointImageService PointImages
 @inject AuthenticationStateProvider Auth
 @inject Microsoft.JSInterop.IJSRuntime JS
 @inject ILogger<MyDeliveries> Logger
-@implements IAsyncDisposable
 
 <PageTitle>Mi ruta de hoy | Tentación Sana</PageTitle>
-<header class="my-deliveries-heading"><div><span>OPERACIÓN DIARIA</span><h1>Mi ruta de hoy</h1><p class="route-day">▣ @DateTime.Today.ToString("dddd, dd 'de' MMMM 'de' yyyy")</p></div><div class="route-summary">▣ <strong>@ActiveDeliveryCount por entregar</strong><span>·</span><span>@CompletedDeliveryCount completada(s)</span></div></header>
-@if (_message is not null) { <p class="status-message @(_isError ? "error" : "success")">@_message</p> }
+<header class="my-deliveries-heading"><div><span>OPERACIÓN DIARIA</span><h1>Mi ruta de hoy</h1><p class="route-day">▣ @RouteDayLabel</p></div><div class="route-summary">▣ <strong>@ActiveDeliveryCount por entregar</strong><span>·</span><span>@CompletedDeliveryCount completada(s)</span></div></header>
+@if (_message is not null) { <p class="status-message @(_isError ? "error" : "success")" data-toast="@(_isError ? "error" : "success")">@_message</p> }
 
 @if (_items is null) { <p class="loading">Cargando entregas…</p> }
 else if (_items.Count == 0) { <section class="empty-state"><strong>No tienes entregas asignadas.</strong><span>Las rutas asignadas por despacho aparecerán aquí.</span></section> }
@@ -51,7 +47,6 @@ else
     <section class="assigned-deliveries">
         <header class="assigned-deliveries-heading">
             <div><span>ENTREGAS ASIGNADAS</span><h2>Pedidos de tu ruta</h2></div>
-            <small>@ActiveDeliveryCount por entregar · @CompletedDeliveryCount completada(s)</small>
         </header>
         <div class="delivery-list-head" aria-hidden="true">
             <span>Parada</span><span>Pedido</span><span>Cliente / sucursal</span><span>Unidades</span><span>Fecha y hora</span><span>Cobro / saldo</span><span>Estados</span><span>Acción</span>
@@ -89,7 +84,7 @@ else
                     <span class="delivery-date @DeliveryDateClass(item)"><strong>@DeliveryDateLabel(item)</strong><small>@(IsCompleted(item) ? "Entrega real" : item.ScheduledAtUtc.ToLocalTime().ToString("HH:mm"))</small></span>
                     <span class="delivery-balance"><strong>Saldo @Money(item.Balance)</strong><small>Total @Money(item.Total) · Cobrado @Money(item.Paid)</small>@if (item.DeliveryFee > 0) { <small class="fee-breakdown">Productos @Money(item.Total - item.DeliveryFee) + envío @Money(item.DeliveryFee)</small> }</span>
                     <span class="delivery-states"><span class="delivery-status @StatusClass(item.Status)">@StatusText(item.Status)</span><span class="payment-status @PaymentStatusClass(item)">@PaymentStatusText(item)</span></span>
-                    <span class="delivery-action"><button type="button" class="row-action" @onclick="() => OpenAsync(item.Id)" disabled="@(_openingDeliveryId == item.Id)" aria-expanded="@(_detail?.Id == item.Id)" aria-controls="@($"delivery-detail-{item.Id}")">@(_openingDeliveryId == item.Id ? "Cargando…" : IsCompleted(item) ? "Ver detalle" : item.Status == "InRoute" ? "Continuar entrega" : "Iniciar entrega") <b aria-hidden="true">›</b></button><small>@(item.DeliveryEvidenceCount + item.PaymentEvidenceCount) evidencia(s)</small></span>
+                    <span class="delivery-action"><button type="button" class="row-action" @onclick="() => OpenAsync(item.Id)" disabled="@(_openingDeliveryId == item.Id)" aria-expanded="@(_detail?.Id == item.Id)" aria-controls="@($"delivery-detail-{item.Id}")">@(_openingDeliveryId == item.Id ? "Cargando…" : IsCompleted(item) ? "Ver detalle" : item.Status == "InRoute" ? "Continuar entrega" : "Iniciar entrega") <b aria-hidden="true">›</b></button>@if (item.DeliveryEvidenceCount + item.PaymentEvidenceCount is var evidenceCount and > 0) { <small>@evidenceCount evidencia(s)</small> }</span>
                 </div>
                 @if (_detail?.Id == item.Id)
                 {
@@ -145,19 +140,20 @@ else
                                         }
                                     </div>
                                 }
-                                <label>Fecha real de entrega según boleta *<input type="date" @bind="_deliveryDateLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /><small>Elige cuándo se entregó, aunque estés registrándolo hoy. No modifica la fecha prometida.</small></label>
+                                <label>Fecha real de entrega según boleta *<input type="date" @bind="_deliveryDateLocal" @bind:after="SyncPaymentDate" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /><small>Elige cuándo se entregó, aunque estés registrándolo hoy. No modifica la fecha prometida.</small></label>
+                                <div class="quick-dates" role="group" aria-label="Fecha rápida de entrega"><button type="button" class="@(_deliveryDateLocal == Today ? "active" : null)" @onclick="() => SetDeliveryDate(Today)">Hoy</button><button type="button" class="@(_deliveryDateLocal == Today.AddDays(-1) ? "active" : null)" @onclick="() => SetDeliveryDate(Today.AddDays(-1))">Ayer</button></div>
                                 <label>Recibió<input @bind="_receiver" placeholder="Nombre de quien recibe" /></label>
-                                <label class="file-field">Foto de la boleta de entrega * <small>@(_detail.Evidence.Count > 0 ? "Ya hay una boleta adjunta. Puedes añadir otra foto." : "Obligatoria para confirmar. JPG, PNG o WebP; máximo 10 MB.")</small><InputFile OnChange="SelectEvidence" accept="image/jpeg,image/png,image/webp" /></label>
+                                <label class="file-field">Foto de la boleta de entrega * <small>@(_detail.Evidence.Count > 0 ? "Ya hay una boleta adjunta. Puedes añadir otra foto." : "Obligatoria para confirmar. JPG, PNG o WebP; máximo 10 MB.")</small><InputFile OnChange="SelectEvidence" accept="image/jpeg,image/png,image/webp" />@if (_evidence is { } chosenEvidence) { <small class="chosen-file">✓ @FileLabel(chosenEvidence)</small> }</label>
 
                                 <div class="collection-card">
-                                    <label class="payment-toggle"><input type="checkbox" @bind="_receivedPayment" /> ¿Recibió pago durante la entrega?</label>
+                                    <label class="payment-toggle"><input type="checkbox" @bind="_receivedPayment" @bind:after="PrefillPayment" /> ¿Recibió pago durante la entrega?</label>
                                     @if (_receivedPayment)
                                     {
                                         <p>Saldo del pedido: <b>@Money(_detail.Balance)</b></p>
                                         <div class="payment-fields"><label>Monto *<input type="number" min="0.01" step="0.01" @bind="_paymentAmount" /></label><label>Método *<select @bind="_paymentMethod"><option value="Qr">QR</option><option value="Cash">Efectivo</option></select></label></div>
-                                        <label class="file-field">Respaldo del pago *<InputFile OnChange="SelectPaymentEvidence" accept="image/jpeg,image/png,image/webp" /></label>
+                                        <label class="file-field">Respaldo del pago * <small>@(_paymentMethod == "Cash" ? "Toma una foto del efectivo o del recibo firmado." : "Sube la captura del comprobante QR.")</small><InputFile OnChange="SelectPaymentEvidence" accept="image/jpeg,image/png,image/webp" capture="@(_paymentMethod == "Cash" ? "environment" : null)" />@if (_paymentEvidence is { } chosenPaymentevidence) { <small class="chosen-file">✓ @FileLabel(chosenPaymentevidence)</small> }</label>
                                         <label>Observación<input @bind="_paymentNotes" /></label>
-                                        <label>Fecha real del pago *<input type="date" @bind="_paymentDateLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /></label>
+                                        <label>Fecha real del pago *<input type="date" @bind="_paymentDateLocal" @bind:after="() => _paymentDateFollowsDelivery = _paymentDateLocal == _deliveryDateLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /></label>
                                     }
                                 </div>
                                 @if (_deliveryDateLocal is { } actualDate) { <p>Fecha de entrega a registrar: <strong>@actualDate.ToString("dd/MM/yyyy")</strong></p> }
@@ -167,7 +163,7 @@ else
                             <section class="incident-card">
                                 <h3>¿No se pudo completar?</h3>
                                 <div><label>Tipo<select @bind="_incidentType"><option>Local cerrado</option><option>Cliente ausente</option><option>Dirección incorrecta</option><option>Rechazo</option><option>Producto dañado</option><option>Entrega parcial</option><option>Otro</option></select></label><label>Observación<input @bind="_incidentNotes" /></label></div>
-                                <label class="file-field">Evidencia de incidencia <small>Opcional</small><InputFile OnChange="SelectIncidentEvidence" accept="image/jpeg,image/png,image/webp" /></label>
+                                <label class="file-field">Evidencia de incidencia <small>Opcional</small><InputFile OnChange="SelectIncidentEvidence" accept="image/jpeg,image/png,image/webp" />@if (_incidentEvidence is { } chosenIncidentevidence) { <small class="chosen-file">✓ @FileLabel(chosenIncidentevidence)</small> }</label>
                                 <button class="report-incident" @onclick="FailAsync" disabled="@_saving">Reportar incidencia</button>
                             </section>
                         }
@@ -218,6 +214,14 @@ else
     private IReadOnlyList<DeliveryItem>? _items;
     private IEnumerable<DeliveryItem> DisplayItems => (_items ?? []).OrderBy(IsCompleted).ThenBy(x => x.RoutePosition ?? int.MaxValue).ThenByDescending(x => x.ScheduledAtUtc);
     private DeliveryItem? NextDelivery => DisplayItems.FirstOrDefault(x => !IsCompleted(x));
+    private static string RouteDayLabel
+    {
+        get
+        {
+            var text = DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("dddd, d 'de' MMMM", System.Globalization.CultureInfo.CurrentCulture);
+            return char.ToUpper(text[0], System.Globalization.CultureInfo.CurrentCulture) + text[1..];
+        }
+    }
     private int ActiveDeliveryCount => _items?.Count(x => !IsCompleted(x)) ?? 0;
     private int CompletedDeliveryCount => _items?.Count(IsCompleted) ?? 0;
     private IReadOnlyList<DeliveryItem> MapDeliveries => (_items ?? [])
@@ -268,12 +272,9 @@ else
     private async Task LoadPointImagesAsync()
     {
         var ids = (_items ?? []).Where(x => x.DeliveryPointId is not null).Select(x => x.DeliveryPointId!.Value).Distinct().ToList();
-        var images = await Task.WhenAll(ids.Select(async id =>
-        {
-            try { return (Id: id, Url: await PointImages.GetUrlAsync(id)); }
-            catch { return (Id: id, Url: (string?)null); }
-        }));
-        _pointImages = images.Where(x => !string.IsNullOrWhiteSpace(x.Url)).ToDictionary(x => x.Id, x => x.Url!);
+        // Una sola consulta: en paralelo sobre el mismo DbContext fallaban y las fotos no aparecían.
+        var images = ids.Count == 0 ? new Dictionary<Guid, string?>() : await PointImages.GetUrlsAsync(ids);
+        _pointImages = images.Where(x => !string.IsNullOrWhiteSpace(x.Value)).ToDictionary(x => x.Key, x => x.Value!);
     }
     private string? RouteImage(DeliveryRouteStopItem stop) => stop.DeliveryPointId is { } id && _pointImages.TryGetValue(id, out var url) ? url : null;
     private string? ItemImage(DeliveryItem item) => item.DeliveryPointId is { } id && _pointImages.TryGetValue(id, out var url) ? url : null;
@@ -317,7 +318,7 @@ else
             }
             foreach (var line in _detail.Lines) _complete[line.Id] = new(line.PendingSaleQuantity, line.PendingReplacementQuantity, line.PendingTastingQuantity);
             _receiver = _detail.ContactName ?? string.Empty;
-            _deliveryDateLocal = null; _paymentDateLocal = null;
+            _deliveryDateLocal = null; _paymentDateLocal = null; _paymentDateFollowsDelivery = true;
             _receivedPayment = false; _paymentAmount = 0; _paymentMethod = "Qr"; _paymentNotes = string.Empty; _evidence = null; _paymentEvidence = null; _incidentEvidence = null;
             _focusDeliveryId = id;
         }
@@ -373,9 +374,10 @@ else
         var current = Complete(id); var quantity = int.TryParse(value?.ToString(), out var parsed) ? Math.Max(0, parsed) : 0;
         _complete[id] = kind switch { "Sale" => current with { Sale = quantity }, "Replacement" => current with { Replacement = quantity }, "Tasting" => current with { Tasting = quantity }, _ => current };
     }
-    private void SelectEvidence(InputFileChangeEventArgs args) => _evidence = args.File;
-    private void SelectIncidentEvidence(InputFileChangeEventArgs args) => _incidentEvidence = args.File;
-    private void SelectPaymentEvidence(InputFileChangeEventArgs args) => _paymentEvidence = args.File;
+    private static string FileLabel(IBrowserFile file) => $"{file.Name} · {(file.Size >= 1024 * 1024 ? $"{file.Size / 1024d / 1024d:0.0} MB" : $"{Math.Max(1, file.Size / 1024)} KB")}";
+    private async Task SelectEvidence(InputFileChangeEventArgs args) => _evidence = await EvidencePhoto.ShrinkAsync(args.File);
+    private async Task SelectIncidentEvidence(InputFileChangeEventArgs args) => _incidentEvidence = await EvidencePhoto.ShrinkAsync(args.File);
+    private async Task SelectPaymentEvidence(InputFileChangeEventArgs args) => _paymentEvidence = await EvidencePhoto.ShrinkAsync(args.File);
     private async Task StartAsync() { if (_detail is null) return; await FinishAsync(await Service.StartAsync(_detail.Id, _detail.Version, _userId)); }
     private async Task FailAsync()
     {
@@ -387,6 +389,29 @@ else
         _saving = false;
         await FinishAsync(result);
     }
+    private static DateTime Today => DeliveryDates.LocalDate(DateTimeOffset.UtcNow);
+    private bool _paymentDateFollowsDelivery = true;
+
+    private void SetDeliveryDate(DateTime date)
+    {
+        _deliveryDateLocal = date;
+        SyncPaymentDate();
+    }
+
+    // Cobro el mismo día: la fecha del pago acompaña a la de entrega hasta que alguien la cambie a mano.
+    private void SyncPaymentDate()
+    {
+        if (_paymentDateFollowsDelivery) _paymentDateLocal = _deliveryDateLocal;
+    }
+
+    // Al marcar "¿Recibió pago?" se propone cobrar el saldo completo en la fecha de entrega.
+    private void PrefillPayment()
+    {
+        if (!_receivedPayment || _detail is null) return;
+        if (_paymentAmount <= 0) _paymentAmount = decimal.Round(_detail.Balance, 2);
+        if (_paymentDateLocal is null) { _paymentDateLocal = _deliveryDateLocal; _paymentDateFollowsDelivery = true; }
+    }
+
     private async Task CompleteAsync()
     {
         if (_detail is null || _saving) return;
@@ -463,7 +488,7 @@ else
     private static string StatusText(string status) => status switch { "Scheduled" => "Pendiente de salida", "Assigned" => "Pendiente de salida", "InRoute" => "En reparto", "Delivered" => "Entregado", "Partial" => "Entrega parcial", "Failed" => "Incidencia", _ => status };
     private static string StatusClass(string status) => status switch { "InRoute" => "in-route", "Delivered" => "delivered", "Partial" or "Failed" => "incident", _ => "pending" };
     private void SetMessage(string message, bool error) { _message = message; _isError = error; }
-    public async ValueTask DisposeAsync()
+    private async ValueTask ReleaseJsAsync()
     {
         _mapReference?.Dispose();
         if (_mapModule is null) return;
@@ -473,4 +498,18 @@ else
     private sealed record CompletionInput(int Sale, int Replacement, int Tasting);
     private sealed record StockShortage(string Product, int Requested, int Physical) { public int Missing => Requested - Physical; }
     private sealed record RouteMapPoint(string OrderId, long OrderNumber, string Customer, string? DeliveryPoint, string? Address, string? Reference, string? Location, double? Latitude, double? Longitude, int Physical, decimal Balance, string? MapUrl, string? ImageUrl, int SelectedPosition) { public bool CanSelect => false; }
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IDeliveryService Service => Scoped<IDeliveryService>();
+    private IDeliveryEvidenceService EvidenceService => Scoped<IDeliveryEvidenceService>();
+    private IInventoryService InventoryService => Scoped<IInventoryService>();
+    private IDeliveryPointImageService PointImages => Scoped<IDeliveryPointImageService>();
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        await ReleaseJsAsync();
+        await base.DisposeAsyncCore();
+    }
 }

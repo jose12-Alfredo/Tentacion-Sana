@@ -71,6 +71,20 @@ h1:focus {
     :is(.admin-shell, .public-shell) :is(input, select, textarea) { font-size: 1rem !important; }
 }
 
+/* Celular: muchas pantallas usan textos de apoyo de .6–.68rem (≈10 px), difíciles de leer en la calle.
+   Este piso los lleva a 12–13.6 px sin tocar cada página; los títulos y cifras grandes no cambian. */
+@media (max-width: 760px) {
+    .admin-shell main :is(small, dt, time, label > span:not(.field-label), span[class*="status"], b[class*="status"], span[class*="pill"], b[class*="pill"], .promise-date, .age) {
+        font-size: clamp(.75rem, .85em, .85rem) !important;
+    }
+
+    /* Zonas táctiles: al menos 44 px (menús «•••», desplegables, número de pedido, volver). */
+    .admin-shell main summary { min-width: 44px; min-height: 44px; box-sizing: border-box; }
+    .admin-shell main details:not(.row-menu) > summary { display: flex; align-items: center; gap: .4rem; }
+    .admin-shell main :is(header > a, .back-link) { display: inline-flex; align-items: center; min-height: 44px; }
+    .admin-shell main label > input[type="checkbox"] { width: 1.35rem; height: 1.35rem; }
+}
+
 .form-floating > .form-control-plaintext::placeholder, .form-floating > .form-control::placeholder {
     color: var(--bs-secondary-color);
     text-align: end;
@@ -79,3 +93,21 @@ h1:focus {
 .form-floating > .form-control-plaintext:focus::placeholder, .form-floating > .form-control:focus::placeholder {
     text-align: start;
 }
+
+/* Selector de archivo legible y fácil de tocar en todos los formularios. */
+.admin-shell input[type="file"] { box-sizing: border-box; width: 100%; max-width: 100%; overflow: hidden; color: #4d5864; font-size: .9rem; text-overflow: ellipsis; white-space: nowrap; }
+.admin-shell input[type="file"]::file-selector-button { min-height: 2.75rem; margin-right: .75rem; padding: 0 1rem; border: 1.5px solid #2f8a35; border-radius: .55rem; background: #eef7ea; color: #1f6a27; font: 800 .9rem inherit; cursor: pointer; }
+
+/* Avisos flotantes de confirmación (ver site.js). */
+.app-toasts { position: fixed; left: 50%; bottom: max(1rem, env(safe-area-inset-bottom)); z-index: 2000; display: grid; gap: .5rem; width: min(30rem, calc(100vw - 2rem)); transform: translateX(-50%); pointer-events: none; }
+.app-toast { display: flex; align-items: flex-start; gap: .65rem; padding: .85rem .9rem; border-radius: .8rem; background: #17361f; color: #fff; box-shadow: 0 12px 30px rgba(18, 32, 20, .28); font: 700 .95rem/1.4 var(--font-body, system-ui); pointer-events: auto; animation: app-toast-in .22s ease-out; }
+.app-toast.error { background: #7d1f1f; }
+.app-toast p { flex: 1; margin: 0; }
+.app-toast-icon { display: grid; flex: 0 0 1.6rem; place-items: center; width: 1.6rem; height: 1.6rem; border-radius: 50%; background: #3aa14a; font-weight: 900; }
+.app-toast.error .app-toast-icon { background: #e0504a; }
+.app-toast-close { flex: 0 0 auto; min-width: 2rem; min-height: 2rem; margin: -.3rem -.3rem -.3rem 0; border: 0; border-radius: .4rem; background: transparent; color: #ffffffcc; font-size: 1.3rem; line-height: 1; cursor: pointer; }
+.app-toast-close:hover { background: #ffffff1f; color: #fff; }
+.app-toast.leaving { opacity: 0; transform: translateY(.5rem); transition: opacity .25s, transform .25s; }
+@keyframes app-toast-in { from { opacity: 0; transform: translateY(.75rem); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .app-toast { animation: none; } .app-toast.leaving { transition: none; } }
+@media (min-width: 900px) { .app-toasts { left: auto; right: 1.5rem; bottom: 1.5rem; transform: none; } }

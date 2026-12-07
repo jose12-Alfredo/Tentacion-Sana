@@ -41,6 +41,7 @@ public sealed class ApplicationDbContextModelTests
         Assert.NotNull(relationalModel.FindTable("Supplies", "tentacion_sana"));
         Assert.NotNull(relationalModel.FindTable("SupplyBalances", "tentacion_sana"));
         Assert.NotNull(relationalModel.FindTable("SupplyPurchases", "tentacion_sana"));
+        Assert.NotNull(relationalModel.FindTable("SupplyPurchaseReceipts", "tentacion_sana"));
         Assert.NotNull(relationalModel.FindTable("RecipeIngredients", "tentacion_sana"));
         Assert.NotNull(relationalModel.FindTable("SupplyMovements", "tentacion_sana"));
         Assert.NotNull(relationalModel.FindTable("SupplyStockCounts", "tentacion_sana"));
@@ -88,13 +89,26 @@ public sealed class ApplicationDbContextModelTests
     }
 
     [Fact]
+    public void PurchaseLinesBelongToOneReceiptPaidOnce()
+    {
+        using var context = CreateContext();
+        var line = context.Model.FindEntityType("TentacionSana.Domain.Inventory.SupplyPurchase")!;
+        var payable = context.Model.FindEntityType("TentacionSana.Domain.Finance.CashPayable")!;
+
+        var receiptKey = Assert.Single(line.GetForeignKeys(), key => key.PrincipalEntityType.ClrType.Name == "SupplyPurchaseReceipt");
+        Assert.Equal(["ReceiptId"], receiptKey.Properties.Select(x => x.Name));
+        Assert.Equal(DeleteBehavior.Restrict, receiptKey.DeleteBehavior);
+        Assert.Contains(payable.GetIndexes(), index => index.IsUnique && index.Properties.Select(x => x.Name).SequenceEqual(["SupplyPurchaseReceiptId"]));
+    }
+
+    [Fact]
     public void CashLedgerPreventsDuplicatingPaymentAndPurchaseMovements()
     {
         using var context = CreateContext();
         var entity = context.Model.FindEntityType("TentacionSana.Domain.Finance.CashMovement")!;
 
         Assert.Contains(entity.GetIndexes(), index => index.IsUnique && index.Properties.Select(x => x.Name).SequenceEqual(["PaymentId"]));
-        Assert.Contains(entity.GetIndexes(), index => index.IsUnique && index.Properties.Select(x => x.Name).SequenceEqual(["SupplyPurchaseId"]));
+        Assert.Contains(entity.GetIndexes(), index => index.IsUnique && index.Properties.Select(x => x.Name).SequenceEqual(["SupplyPurchaseReceiptId"]));
     }
 
     [Fact]

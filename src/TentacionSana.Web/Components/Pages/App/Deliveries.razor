@@ -1,12 +1,10 @@
 @page "/app/entregas"
 @layout AdminLayout
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy=AppPolicies.ManageSales)]
-@inject IDeliveryService Service
-@inject IDeliveryPointImageService PointImages
 @inject AuthenticationStateProvider Auth
 @inject Microsoft.JSInterop.IJSRuntime JS
-@implements IAsyncDisposable
 
 <PageTitle>Entregas | Tentación Sana</PageTitle>
 
@@ -66,6 +64,9 @@
     .route-map-frame ::deep .route-map-photo-pin { position: relative; display: block; box-sizing: border-box; width: 2.65rem; height: 2.65rem; overflow: visible; border: 3px solid #fff; border-radius: 50% 50% 50% 12%; background: #fff; box-shadow: 0 5px 14px rgba(25,47,29,.3); transform: rotate(-45deg); }
     .route-map-frame ::deep .route-map-photo-pin img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
     .route-map-frame ::deep .route-map-photo-pin b { position: absolute; top: -.38rem; right: -.38rem; display: grid; place-items: center; width: 1.25rem; height: 1.25rem; border: 2px solid #fff; border-radius: 50%; background: #247fdd; color: #fff; font-size: .62rem; transform: rotate(45deg); }
+    .driver-select { max-width: 13rem; min-height: 2.2rem; padding: .3rem 1.6rem .3rem .55rem; border: 1px solid #ccd7ca; border-radius: .55rem; background-color: #fff; color: #24362a; font: inherit; font-size: .8rem; font-weight: 750; cursor: pointer; }
+    .driver-select.unassigned { border-style: dashed; border-color: #d59a25; background-color: #fff9ec; color: #8a5a00; }
+    .driver-select:disabled { opacity: .6; cursor: progress; }
     .assignment-dialog { width: min(27rem,100%); }
     .assignment-dialog > div { padding: 1rem 1.15rem; }
     .assignment-dialog label { display: grid; gap: .35rem; color: #5d695f; font-size: .72rem; font-weight: 800; }
@@ -148,10 +149,10 @@
             padding: .72rem;
         }
 
-        .delivery-summary .metric-icon { flex: 0 0 auto; }
-        .delivery-summary small { font-size: .57rem; }
-        .delivery-summary strong { font-size: 1.22rem; }
-        .delivery-summary span { min-height: 2.35em; white-space: normal; font-size: .64rem; }
+        .delivery-summary .metric-icon { display: none; }
+        .delivery-summary small { font-size: .72rem; letter-spacing: .03em; }
+        .delivery-summary strong { font-size: 1.35rem; }
+        .delivery-summary span { overflow: visible; white-space: normal; font-size: .78rem; }
 
         .delivery-filters { grid-template-columns: minmax(0, 1fr) !important; padding: .7rem; }
         .delivery-filters .custom-date,
@@ -191,7 +192,7 @@
 
 @if (!string.IsNullOrWhiteSpace(_message))
 {
-    <div class="delivery-message @(_isError ? "error" : "success")">@_message</div>
+    <div class="delivery-message @(_isError ? "error" : "success")" data-toast="@(_isError ? "error" : "success")">@_message</div>
 }
 
 @if (_board is null)
@@ -298,7 +299,7 @@ else
                                     <td><strong>@Physical(item) uds</strong><small>@Breakdown(item)</small></td>
                                     <td><strong class="money-value">@Money(item.Balance)</strong>@if (HasPartialPayment(item)) { <small>saldo pendiente</small> }@if (item.DeliveryFee > 0) { <small class="fee-breakdown">Total @Money(item.Total): productos @Money(item.Total - item.DeliveryFee) + envío @Money(item.DeliveryFee)</small> }</td>
                                     <td><span class="@($"delivery-status {StatusClass(BoardStatusKey(item))}")">@BoardStatusText(item)</span></td>
-                                    <td>@if (CanAssignDriver(item)) { <button class="driver-trigger @(item.DriverUserId is null ? "unassigned" : null)" @onclick="() => OpenDriverDialog(item)">@DriverName(item)</button> } else { <span class="driver-readonly">@DriverName(item)</span> }</td>
+                                    <td>@if (CanAssignDriver(item)) { @DriverPicker(item) } else { <span class="driver-readonly">@DriverName(item)</span> }</td>
                                     <td>
                                         <div class="row-actions">
                                             <a class="delivery-task-link" href="@($"/app/pedidos/{item.OrderId}?accion={(item.DeliveryId is not null ? "entrega" : "cantidades")}")">@(item.DeliveryId is not null ? "Registrar entrega" : "Ajustar pedido")</a>
@@ -340,7 +341,7 @@ else
                                 <div class="mobile-fact"><small>Unidades</small><strong>@Physical(item) uds</strong><span>@Breakdown(item)</span></div>
                                 <div class="mobile-fact"><small>Saldo a cobrar</small><strong>@Money(item.Balance)</strong>@if (HasPartialPayment(item)) { <span>saldo pendiente</span> }@if (item.DeliveryFee > 0) { <span class="fee-breakdown">Total @Money(item.Total): productos @Money(item.Total - item.DeliveryFee) + envío @Money(item.DeliveryFee)</span> }</div>
                             </div>
-                            <div class="mobile-driver"><span>Repartidor</span>@if (CanAssignDriver(item)) { <button class="driver-trigger @(item.DriverUserId is null ? "unassigned" : null)" @onclick="() => OpenDriverDialog(item)">@DriverName(item)</button> } else { <strong>@DriverName(item)</strong> }</div>
+                            <div class="mobile-driver"><span>Repartidor</span>@if (CanAssignDriver(item)) { @DriverPicker(item) } else { <strong>@DriverName(item)</strong> }</div>
                             <div class="mobile-actions">
                                 <a class="delivery-task-link" href="@($"/app/pedidos/{item.OrderId}?accion={(item.DeliveryId is not null ? "entrega" : "cantidades")}")">@(item.DeliveryId is not null ? "Registrar entrega" : "Ajustar pedido")</a>
                                 <a class="delivery-edit-link" href="@($"/app/pedidos/{item.OrderId}?accion=cantidades")">Ajustar cantidades</a>
@@ -532,12 +533,9 @@ else
     {
         if (_board is null) return;
         var ids = _board.Items.Where(x => x.DeliveryPointId is not null).Select(x => x.DeliveryPointId!.Value).Distinct().ToList();
-        var images = await Task.WhenAll(ids.Select(async id =>
-        {
-            try { return (Id: id, Url: await PointImages.GetUrlAsync(id)); }
-            catch { return (Id: id, Url: (string?)null); }
-        }));
-        _pointImages = images.Where(x => !string.IsNullOrWhiteSpace(x.Url)).ToDictionary(x => x.Id, x => x.Url!);
+        // Una sola consulta: en paralelo sobre el mismo DbContext fallaban y las fotos no aparecían.
+        var images = ids.Count == 0 ? new Dictionary<Guid, string?>() : await PointImages.GetUrlsAsync(ids);
+        _pointImages = images.Where(x => !string.IsNullOrWhiteSpace(x.Value)).ToDictionary(x => x.Key, x => x.Value!);
     }
 
     private IReadOnlyList<DeliveryBoardItem> SelectedItems => _selectedOrderIds.Select(id => _board?.Items.FirstOrDefault(x => x.OrderId == id)).Where(x => x is not null).Cast<DeliveryBoardItem>().ToList();
@@ -671,12 +669,18 @@ else
     private async Task AssignDriverDialogAsync()
     {
         if (_assignmentDriverId is not { } driverId || _board is null) return;
-        var targets = _assignmentOrderIds.Select(id => _board.Items.FirstOrDefault(x => x.OrderId == id)).Where(x => x is not null).Cast<DeliveryBoardItem>().ToList();
-        var schedulable = targets.Any(x => x.DeliveryId is null) ? await Service.SchedulableOrdersAsync() : [];
+        await AssignOrdersAsync(_assignmentOrderIds.ToList(), driverId);
+    }
+
+    private async Task AssignOrdersAsync(IReadOnlyList<Guid> orderIds, Guid driverId)
+    {
+        if (_board is null || _saving) return;
+        var targets = orderIds.Select(id => _board.Items.FirstOrDefault(x => x.OrderId == id)).Where(x => x is not null).Cast<DeliveryBoardItem>().ToList();
+        _saving = true;
+        var schedulable = targets.Any(x => x.DeliveryId is null) ? await Service.SchedulableOrdersAsync(targets.Where(x => x.DeliveryId is null).Select(x => x.OrderId).ToList()) : [];
         var errors = new List<string>();
         var assigned = 0;
         var userId = await UserIdAsync();
-        _saving = true;
         foreach (var item in targets)
         {
             DeliveryResult result;
@@ -699,6 +703,15 @@ else
         CloseDriverDialog();
         SetMessage(errors.Count == 0 ? $"Repartidor asignado a {assigned} pedido{(assigned == 1 ? "" : "s")}." : $"Se asignaron {assigned} pedido(s). {string.Join(" ", errors)}", errors.Count > 0);
         await ReloadAsync();
+    }
+
+    // Un solo paso: elegir el repartidor en la fila lo asigna de inmediato, sin abrir otra ventana.
+    private RenderFragment DriverPicker(DeliveryBoardItem item) => @<select class="driver-select @(item.DriverUserId is null ? "unassigned" : null)" aria-label="Repartidor del pedido #@item.OrderNumber" disabled="@_saving" value="@(item.DriverUserId?.ToString() ?? "")" @onchange="e => AssignInlineAsync(item, e.Value?.ToString())">@if (item.DriverUserId is null) { <option value="">Elegir repartidor…</option> }@foreach (var driver in _drivers) { <option value="@driver.Id">@DriverLabel(driver)</option> }</select>;
+
+    private async Task AssignInlineAsync(DeliveryBoardItem item, string? value)
+    {
+        if (!Guid.TryParse(value, out var driverId) || driverId == item.DriverUserId) return;
+        await AssignOrdersAsync([item.OrderId], driverId);
     }
 
     private string DriverLabel(DriverOption driver) => driver.Id == _currentUserId ? $"{driver.Name} (Yo)" : driver.Name;
@@ -930,7 +943,7 @@ else
 
     private void SetMessage(string message, bool error) { _message = message; _isError = error; }
     private async Task<Guid> UserIdAsync() { var state = await Auth.GetAuthenticationStateAsync(); return Guid.Parse(state.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value); }
-    public async ValueTask DisposeAsync()
+    private async ValueTask ReleaseJsAsync()
     {
         _mapReference?.Dispose();
         if (_mapModule is null) return;
@@ -943,4 +956,16 @@ else
     }
     private sealed record RouteMapPoint(string OrderId, long OrderNumber, string Customer, string? DeliveryPoint, string? Address, string? Reference, string? Location, double? Latitude, double? Longitude, int Physical, decimal Balance, string? MapUrl, string? ImageUrl, int? SelectedPosition, bool CanSelect);
     private sealed record RouteStopPresentation(Guid? OrderId, Guid? DeliveryId, long OrderNumber, string Customer, string? DeliveryPoint, string? Address, string? Reference, string? Location, double? Latitude, double? Longitude, int SalePending, int ReplacementPending, int TastingPending, decimal Balance, int Position) { public int Physical => SalePending + ReplacementPending + TastingPending; }
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IDeliveryService Service => Scoped<IDeliveryService>();
+    private IDeliveryPointImageService PointImages => Scoped<IDeliveryPointImageService>();
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        await ReleaseJsAsync();
+        await base.DisposeAsyncCore();
+    }
 }

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using TentacionSana.Application.Finance;
 using TentacionSana.Domain.Finance;
+using TentacionSana.Domain.Inventory;
 using TentacionSana.Infrastructure.Persistence;
 
 namespace TentacionSana.Infrastructure.Finance;
@@ -17,8 +18,20 @@ public sealed class IncomeStatementService(ApplicationDbContext db, TimeProvider
         var sales = await db.Sales.AsNoTracking()
             .Where(x => x.OccurredAtUtc >= fromUtc && x.OccurredAtUtc < toUtc
                 && db.Orders.Any(order => order.Id == x.OrderId && order.ArchivedAtUtc == null))
-            .Select(x => x.Amount)
+            .Select(x => new { x.Amount, x.HistoricalCost })
             .ToListAsync(cancellationToken);
+
+        // Producto que salió sin venderse (reposiciones, degustaciones, muestras, mermas): su costo
+        // viene de los lotes que se consumieron, igual que el costo de lo vendido.
+        var giveawayKinds = new[]
+        {
+            InventoryMovementKind.Replacement, InventoryMovementKind.Tasting, InventoryMovementKind.Sample, InventoryMovementKind.Donation,
+            InventoryMovementKind.Waste, InventoryMovementKind.Expiration, InventoryMovementKind.Damage, InventoryMovementKind.InternalConsumption
+        };
+        var giveawayCost = await db.InventoryMovementAllocations.AsNoTracking()
+            .Where(allocation => db.InventoryMovements.Any(movement => movement.Id == allocation.MovementId
+                && giveawayKinds.Contains(movement.Kind) && movement.OccurredAtUtc >= fromUtc && movement.OccurredAtUtc < toUtc))
+            .SumAsync(allocation => (decimal?)(allocation.Quantity * (allocation.HistoricalUnitCost ?? 0)), cancellationToken) ?? 0;
 
         var production = await db.ProductionBatches.AsNoTracking()
             .Where(x => !x.IsVoided && x.ProducedAtUtc >= fromUtc && x.ProducedAtUtc < toUtc)
@@ -54,15 +67,17 @@ public sealed class IncomeStatementService(ApplicationDbContext db, TimeProvider
         return new IncomeStatementReport(
             startDate,
             endDate,
-            sales.Sum(),
+            sales.Sum(x => x.Amount),
             otherIncome,
-            production.Sum(x => x.EstimatedTotalCost ?? 0),
+            sales.Sum(x => x.HistoricalCost ?? 0),
             directCosts,
             operatingExpenses,
             inventoryPurchases,
             investments,
-            production.Count(x => x.EstimatedTotalCost is null))
+            sales.Count(x => x.HistoricalCost is null))
         {
+            GiveawayCost = decimal.Round(giveawayCost, 2),
+            ProducedCost = production.Sum(x => x.EstimatedTotalCost ?? 0),
             IncomeAccounts = Lines(AccountingAccountKind.Income, CashDirection.Income),
             DirectCostAccounts = Lines(AccountingAccountKind.DirectCost, CashDirection.Expense),
             InvestmentAccounts = Lines(AccountingAccountKind.Asset, CashDirection.Expense)

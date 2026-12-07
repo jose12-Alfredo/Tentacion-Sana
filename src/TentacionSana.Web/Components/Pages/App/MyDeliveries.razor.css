@@ -73,3 +73,54 @@
 .delivery-stock-warning{padding:.75rem .85rem;border:1px solid #e7ba80;border-radius:.6rem;background:#fff7e8;color:#794918;font-size:.74rem;line-height:1.45}
 .delivery-stock-warning p{margin:0}
 .delivery-stock-warning p+p{margin-top:.5rem}
+.quick-dates{display:flex;gap:.4rem;margin-top:-.35rem}.quick-dates button{min-height:2.4rem;padding:.35rem 1rem;border:1.5px solid #cdd4c8;border-radius:.55rem;background:#fff;color:#3f4b43;font:800 .78rem var(--font-body);cursor:pointer}.quick-dates button.active{border-color:#278a20;background:#e6f7e7;color:#1f5d24}
+.chosen-file{display:block;margin-top:.3rem;color:#237e34!important;font-weight:800!important}
+.route-day{text-transform:none!important}
+/* Celular: primero la siguiente parada, mapa más bajo y tarjetas de parada en una columna clara con botón grande. */
+@media(max-width:760px){
+.driver-route-tools{display:flex;flex-direction:column}
+.next-stop-card{order:-1}
+.driver-map-card .route-map-frame{height:17rem;min-height:17rem}
+.next-stop-card>header span{font-size:.75rem}
+.next-stop-card>header b{font-size:.85rem}
+.next-stop-main h2{font-size:1.15rem}
+.next-stop-main p{font-size:.9rem}
+.next-stop-main div:nth-child(2)>strong{font-size:.95rem}
+.next-stop-main div:nth-child(2)>small{font-size:.82rem}
+.next-stop-collection span,.next-stop-collection small{font-size:.75rem}
+.next-stop-start{min-height:3.25rem;font-size:1rem}
+.next-stop-actions a,.next-stop-actions button{min-height:2.9rem;font-size:.9rem}
+.route-reorder-tool summary{min-height:2.75rem;display:flex;align-items:center;font-size:.9rem}
+.route-summary{min-height:2.75rem;font-size:.9rem}
+.assigned-deliveries .delivery-list .card-heading{grid-template-columns:auto auto minmax(0,1fr)!important;gap:.65rem .8rem!important;padding:.9rem!important}
+.assigned-deliveries .delivery-list .card-heading small{border-top:0;padding-top:0}
+.assigned-deliveries .card-heading>.stop-label{grid-column:1!important;grid-row:1!important;align-self:center;padding:.3rem .6rem;font-size:.75rem!important}
+.assigned-deliveries .card-heading>.delivery-order{grid-column:2!important;grid-row:1!important;align-self:center;font-size:1rem!important}
+.assigned-deliveries .card-heading>.delivery-states{grid-column:3!important;grid-row:1!important;display:flex!important;flex-wrap:wrap;justify-content:flex-end;justify-self:end;gap:.3rem}
+.assigned-deliveries .card-heading .delivery-status,.assigned-deliveries .card-heading .payment-status{padding:.3rem .55rem;font-size:.75rem!important}
+.assigned-deliveries .card-heading>.delivery-customer{grid-column:1/-1!important;grid-row:2!important;padding:0!important}
+.assigned-deliveries .delivery-customer>img,.assigned-deliveries .delivery-image-placeholder{width:3rem;height:3rem;flex:0 0 3rem;display:grid;place-items:center}
+.assigned-deliveries .delivery-customer strong{font-size:1rem!important;white-space:normal}
+.assigned-deliveries .delivery-customer small{font-size:.85rem!important;white-space:normal}
+.assigned-deliveries .card-heading>.delivery-units{grid-column:1!important;grid-row:3!important;align-self:center;text-align:left}
+.assigned-deliveries .delivery-units strong{font-size:1.15rem!important}
+.assigned-deliveries .delivery-units small{font-size:.75rem!important;text-align:left!important}
+.assigned-deliveries .card-heading>.delivery-date{grid-column:2!important;grid-row:3!important;align-self:center;flex-direction:column;align-items:flex-start;gap:0}
+.assigned-deliveries .delivery-date strong{font-size:.85rem!important}
+.assigned-deliveries .delivery-date small{font-size:.75rem!important}
+.assigned-deliveries .delivery-date small::before{content:none}
+.assigned-deliveries .card-heading>.delivery-balance{grid-column:1/-1!important;grid-row:4!important}
+.assigned-deliveries .delivery-customer>span:last-child{flex:1}
+.assigned-deliveries .delivery-customer>span:last-child>*,.assigned-deliveries .delivery-units>*,.assigned-deliveries .delivery-balance>*{grid-column:1!important}
+.assigned-deliveries .delivery-balance strong{font-size:.9rem!important}
+.assigned-deliveries .delivery-balance small,.assigned-deliveries .delivery-balance .fee-breakdown{font-size:.75rem!important}
+.assigned-deliveries .card-heading>.delivery-action{grid-column:1/-1!important;grid-row:5!important;display:grid!important;gap:.3rem;width:100%}
+.assigned-deliveries .card-heading .row-action{width:100%;min-height:3rem;padding:0 1rem;font-size:1rem!important}
+.assigned-deliveries .delivery-action small{font-size:.75rem!important;text-align:center!important}
+.pending-deliveries-divider small,.completed-deliveries-divider small{font-size:.8rem}
+.assigned-deliveries-heading{display:none!important}
+.pending-deliveries-divider strong,.completed-deliveries-divider strong{font-size:.82rem}
+.confirmation-card label,.incident-card label,.output-grid label{font-size:.85rem}
+.assigned-deliveries .delivery-units strong,.assigned-deliveries .delivery-balance strong{text-align:left!important;justify-self:start}
+.assigned-deliveries .delivery-balance{justify-items:start}
+}

@@ -1438,7 +1438,7 @@ namespace TentacionSana.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
-                    b.Property<Guid?>("SupplyPurchaseId")
+                    b.Property<Guid?>("SupplyPurchaseReceiptId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid?>("TransferId")
@@ -1453,7 +1453,7 @@ namespace TentacionSana.Infrastructure.Persistence.Migrations
                     b.HasIndex("PaymentId")
                         .IsUnique();
 
-                    b.HasIndex("SupplyPurchaseId")
+                    b.HasIndex("SupplyPurchaseReceiptId")
                         .IsUnique();
 
                     b.HasIndex("TransferId");
@@ -1511,7 +1511,7 @@ namespace TentacionSana.Infrastructure.Persistence.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
-                    b.Property<Guid>("SupplyPurchaseId")
+                    b.Property<Guid>("SupplyPurchaseReceiptId")
                         .HasColumnType("uuid");
 
                     b.Property<int>("Version")
@@ -1522,7 +1522,7 @@ namespace TentacionSana.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CreatedByUserId");
 
-                    b.HasIndex("SupplyPurchaseId")
+                    b.HasIndex("SupplyPurchaseReceiptId")
                         .IsUnique();
 
                     b.ToTable("CashPayables", "tentacion_sana");
@@ -1951,6 +1951,9 @@ namespace TentacionSana.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("PurchasedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid>("ReceiptId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("RegisteredByUserId")
                         .HasColumnType("uuid");
 
@@ -1971,9 +1974,37 @@ namespace TentacionSana.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ReceiptId");
+
                     b.HasIndex("SupplyId", "PurchasedAtUtc");
 
                     b.ToTable("SupplyPurchases", "tentacion_sana");
+                });
+
+            modelBuilder.Entity("TentacionSana.Domain.Inventory.SupplyPurchaseReceipt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("PurchasedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RegisteredByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SupplierName")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PurchasedAtUtc");
+
+                    b.ToTable("SupplyPurchaseReceipts", "tentacion_sana");
                 });
 
             modelBuilder.Entity("TentacionSana.Domain.Inventory.SupplyStockCount", b =>
@@ -3089,6 +3120,12 @@ namespace TentacionSana.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("TentacionSana.Domain.Inventory.SupplyPurchase", b =>
                 {
+                    b.HasOne("TentacionSana.Domain.Inventory.SupplyPurchaseReceipt", null)
+                        .WithMany()
+                        .HasForeignKey("ReceiptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("TentacionSana.Domain.Inventory.Supply", null)
                         .WithMany()
                         .HasForeignKey("SupplyId")

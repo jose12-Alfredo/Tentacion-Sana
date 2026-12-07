@@ -25,11 +25,11 @@ public sealed class CashLedgerTests
         var purchaseId = Guid.NewGuid();
         var movement = CashMovement.Create(CashAccount.Cash, CashDirection.Expense, CashSource.InventoryPurchase,
             DateTimeOffset.UtcNow, "Compra de leche", 210m, "compras/foto", "recibo.png", "png", 900,
-            Guid.NewGuid(), DateTimeOffset.UtcNow, supplyPurchaseId: purchaseId);
+            Guid.NewGuid(), DateTimeOffset.UtcNow, supplyPurchaseReceiptId: purchaseId);
 
         Assert.Equal(CashAccount.Cash, movement.Account);
         Assert.Equal(CashDirection.Expense, movement.Direction);
-        Assert.Equal(purchaseId, movement.SupplyPurchaseId);
+        Assert.Equal(purchaseId, movement.SupplyPurchaseReceiptId);
     }
 
     [Fact]

@@ -1,15 +1,15 @@
 @page "/app/cuentas-por-pagar"
 @layout AdminLayout
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy = AppPolicies.ManageFinance)]
-@inject ICashLedgerService Ledger
 @inject AuthenticationStateProvider Auth
 
 <PageTitle>Cuentas por pagar | Tentación Sana</PageTitle>
 <div class="payables-page">
     <header><small>FINANZAS · RENDICIONES</small><h1>Cuentas por pagar</h1><p>Las compras por rendición se deben al usuario que las registró. Cada devolución sale de banco o caja y queda en el flujo de efectivo.</p></header>
     @if (_error is not null) { <p class="notice error" role="alert">@_error</p> }
-    @if (_message is not null) { <p class="notice" role="status">@_message</p> }
+    @if (_message is not null) { <p class="notice" role="status" data-toast="success">@_message</p> }
     @if (_data is null) { <p>Cargando rendiciones…</p> }
     else
     {
@@ -42,7 +42,7 @@
             <label>Origen del dinero<select @bind="_account"><option value="Bank">Banco / QR</option><option value="Cash">Caja / efectivo</option></select></label>
             <label>Monto a devolver<input type="number" min="0.01" max="@_selected.Balance" step="0.01" @bind="_amount" /></label>
             <label>Fecha<input type="date" @bind="_paidAt" /></label>
-            <label>Respaldo de la devolución <InputFile OnChange="e => _file = e.File" accept="image/jpeg,image/png,image/webp" /></label>
+            <label>Respaldo de la devolución <InputFile OnChange="async e => _file = await EvidencePhoto.ShrinkAsync(e.File)" accept="image/jpeg,image/png,image/webp" /></label>
             <div class="actions"><button type="button" @onclick="CancelPayment" disabled="@_saving">Cancelar</button><button type="button" class="primary" @onclick="PayAsync" disabled="@_saving">@(_saving ? "Guardando…" : "Registrar devolución")</button></div>
         </section></div>
     }
@@ -92,4 +92,9 @@
         catch { _error = "No se pudo registrar la devolución. Comprueba la foto y vuelve a intentarlo."; }
         finally { _saving = false; }
     }
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private ICashLedgerService Ledger => Scoped<ICashLedgerService>();
 }

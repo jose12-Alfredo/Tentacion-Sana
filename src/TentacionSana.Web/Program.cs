@@ -98,6 +98,11 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 
+// Las pantallas calculan "hoy" con la hora local del servidor: debe ser la de Bolivia (ver Dockerfile, TZ).
+var serverOffset = TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.UtcNow);
+if (serverOffset != DeliveryDates.BusinessOffset)
+    Console.Error.WriteLine($"ADVERTENCIA: la zona horaria del servidor ({TimeZoneInfo.Local.Id}, UTC{serverOffset}) no es la de Bolivia (UTC-4). Revisa la variable TZ.");
+
 if (args.Contains("--check-phase3", StringComparer.OrdinalIgnoreCase))
 {
     await using var scope = app.Services.CreateAsyncScope();

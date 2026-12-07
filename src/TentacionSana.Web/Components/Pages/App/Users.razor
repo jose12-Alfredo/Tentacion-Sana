@@ -1,13 +1,13 @@
 @page "/app/usuarios"
 @layout AdminLayout
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy = AppPolicies.Administration)]
-@inject IUserAdministrationService Service
 @inject AuthenticationStateProvider Auth
 
 <PageTitle>Usuarios y permisos | Tentación Sana</PageTitle>
 <header class="users-heading"><p>Administración</p><h1>Usuarios, roles y permisos</h1><span>Crea accesos y decide qué módulos puede usar cada rol.</span></header>
-@if(_message is not null){<div class="notice @(_isError?"error":null)">@_message</div>}
+@if(_message is not null){<div class="notice @(_isError?"error":null)" data-toast="@(_isError?"error":"success")">@_message</div>}
 
 <section class="security-summary"><article><strong>@_data.Users.Count</strong><span>usuarios</span></article><article><strong>@_data.Users.Count(x=>x.IsEnabled)</strong><span>activos</span></article><article><strong>@_data.Roles.Count</strong><span>roles</span></article></section>
 
@@ -51,4 +51,9 @@
  private async Task SaveUserAsync(){if(_editingUser is null)return;await Run(async()=>await Service.UpdateUserAsync(new(_editingUser.Id,_editDisplayName,_editEnabled,_editUserRoles.ToList()),await ActorAsync()),"Usuario actualizado. Sus permisos se aplicarán en su próximo inicio de sesión.");if(!_isError)_editingUser=null;}
  private async Task Run(Func<Task<SecurityOperationResult>> action,string success){_saving=true;var result=await action();_saving=false;_isError=!result.Succeeded;_message=result.Succeeded?success:string.Join(" ",result.Errors);if(result.Succeeded)await ReloadAsync();}
  private static string Initials(string value)=>string.Join("",value.Split(' ',StringSplitOptions.RemoveEmptyEntries).Take(2).Select(x=>char.ToUpperInvariant(x[0])));
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IUserAdministrationService Service => Scoped<IUserAdministrationService>();
 }

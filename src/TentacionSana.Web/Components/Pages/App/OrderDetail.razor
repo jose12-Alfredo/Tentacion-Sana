@@ -1,14 +1,12 @@
 @page "/app/pedidos/{OrderId:guid}"
 @layout AdminLayout
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy = AppPolicies.ManageSales)]
-@inject IOrderManagementService Service
-@inject IDeliveryService DeliveryService
-@inject IDeliveryEvidenceService DeliveryEvidenceService
-@inject IDeliveryPointImageService PointImageService
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject IAuthorizationService AuthorizationService
 @inject ILoggerFactory LoggerFactory
+@inject IJSRuntime JS
 
 <PageTitle>Pedido | Tentación Sana</PageTitle>
 
@@ -30,18 +28,27 @@ else
 
     @if (_errors.Count > 0)
     {
-        <div class="error-summary" role="alert">@foreach (var error in _errors) { <p>@error</p> }</div>
+        <div class="error-summary" role="alert" data-toast="error">@foreach (var error in _errors) { <p>@error</p> }</div>
     }
-    @if (_message is not null) { <p class="status-message" role="status">@_message</p> }
+    @if (_message is not null) { <p class="status-message" role="status" data-toast="success">@_message</p> }
 
     @if (!IsDraft && _order.Status != "Cancelled")
     {
-        <section class="order-workflow" aria-label="Acciones del pedido">
-            <div><strong>@(_order.Status == "Delivered" ? "Entrega registrada" : "Ajusta el pedido y registra lo que se entregó")</strong><p>@(_order.Status == "Delivered" ? "Puedes consultar el cobro y corregir las cantidades con autorización administrativa." : "Si entregaste más unidades, cambia primero la cantidad de venta. El total se recalcula al guardar.")</p></div>
+        <ol class="order-progress" aria-label="Avance del pedido">
+            @foreach (var step in ProgressSteps)
+            {
+                <li class="@step.State" aria-current="@(step.State == "current" ? "step" : null)"><span aria-hidden="true">@(step.State == "done" ? "✓" : step.Number.ToString())</span><div><strong>@step.Title</strong><small>@step.Detail</small></div></li>
+            }
+        </ol>
+        <section class="order-workflow next-step next-step-@NextStep" aria-label="Siguiente paso">
+            <div><small>@(NextStep == "done" ? "PEDIDO COMPLETO" : "SIGUIENTE PASO")</small><strong>@NextStepTitle</strong><p>@NextStepText</p></div>
             <div class="workflow-actions">
-                <button type="button" class="workflow-secondary" @onclick="() => _showDeliveryNote = true" disabled="@_saving">Generar nota de entrega</button>
+                @if (NextStep == "delivery" && !_showDeliveryForm) { <button type="button" class="workflow-primary" @onclick="OpenDeliveryAsync" disabled="@_saving">@(_saving ? "Cargando…" : "Registrar entrega")</button> }
+                @if (NextStep == "assign") { <a class="workflow-primary" href="/app/entregas">Organizar en Entregas</a> }
+                @if (NextStep == "payment" && CanRegisterPayment && !_showPaymentForm) { <button type="button" class="workflow-primary" @onclick="() => OpenPaymentFormAsync(scroll: true)" disabled="@_saving">Registrar pago</button> }
+                @if (NextStep != "payment" && CanRegisterPayment && !_showPaymentForm) { <button type="button" class="workflow-secondary" @onclick="() => OpenPaymentFormAsync()" disabled="@(_saving || _showPaymentForm)">Registrar pago anticipado</button> }
+                <button type="button" class="workflow-secondary" @onclick="() => _showDeliveryNote = true" disabled="@_saving">Nota de entrega</button>
                 @if (CanEditConfirmedOrder) { <button type="button" class="workflow-secondary" @onclick="BeginQuantityEdit" disabled="@_saving">Ajustar cantidades</button> }
-                @if (CanRegisterDelivery) { <button type="button" @onclick="OpenDeliveryAsync" disabled="@_saving">Registrar entrega</button> }
                 @if (_canCorrectDelivered && _order.DeliveredAtUtc is not null) { <button type="button" class="workflow-secondary" @onclick="OpenDateCorrectionAsync" disabled="@_saving">Corregir fecha de entrega</button> }
             </div>
             @if (RequiresAdministrativeEdit) { <p class="workflow-note">El pedido está @OrderStatusText.ToLowerInvariant(). Para cambiar cantidades, entra con una cuenta administradora.</p> }
@@ -51,7 +58,7 @@ else
 
     @if (_showDeliveryForm)
     {
-        <section class="detail-card delivery-registration" aria-labelledby="register-delivery-title">
+        <section id="delivery-form" class="detail-card delivery-registration" aria-labelledby="register-delivery-title">
             <h2 id="register-delivery-title">Registrar entrega</h2>
             <p>Confirma las unidades pendientes de esta entrega. El pago se registra por separado con su respaldo.</p>
             @if (_deliveries.Count > 1)
@@ -62,15 +69,37 @@ else
             {
                 <ul class="delivery-quantity-list">@foreach (var line in selectedDelivery.Lines.Where(x => x.PendingQuantity > 0)) { <li><strong>@line.Product</strong><span>@line.PendingSaleQuantity venta · @line.PendingReplacementQuantity reposición · @line.PendingTastingQuantity degustación</span></li> }</ul>
                 <p><strong>@selectedDelivery.Lines.Sum(x => x.PendingQuantity) unidades por registrar</strong> · Valor de venta: Bs @DeliverySaleTotal.ToString("N2")</p>
-                <label>Fecha real de entrega según boleta <span class="required">*</span><input type="date" @bind="_deliveryDateLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /><small>Puede ser una fecha pasada. La fecha prometida no se modifica.</small></label>
-                <label>Persona que recibió <span class="required">*</span><input @bind="_deliveryReceiver" @bind:event="oninput" autocomplete="name" /></label>
-                <label>Foto de la boleta de entrega <span class="required">*</span><InputFile OnChange="e => _deliveryReceiptFile = e.File" accept="image/jpeg,image/png,image/webp" /><small>@(selectedDelivery.Evidence.Count > 0 ? "Ya hay boleta adjunta. Puedes añadir otra foto." : "Obligatoria para confirmar. JPG, PNG o WebP; máximo 10 MB.")</small></label>
+                <label><span class="field-label">Fecha real de entrega según boleta <span class="required">*</span></span><input type="date" @bind="_deliveryDateLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /><small>Puede ser una fecha pasada. La fecha prometida no se modifica.</small></label>
+                <div class="quick-dates" role="group" aria-label="Fecha rápida de entrega"><button type="button" class="@(_deliveryDateLocal == Today ? "active" : null)" @onclick="() => _deliveryDateLocal = Today">Hoy</button><button type="button" class="@(_deliveryDateLocal == Today.AddDays(-1) ? "active" : null)" @onclick="() => _deliveryDateLocal = Today.AddDays(-1)">Ayer</button></div>
+                <label><span class="field-label">Persona que recibió <span class="required">*</span></span><input @bind="_deliveryReceiver" @bind:event="oninput" autocomplete="name" /></label>
+                @if (!string.IsNullOrWhiteSpace(_order.Contact) && _deliveryReceiver != _order.Contact) { <button type="button" class="link-button full-balance" @onclick="() => _deliveryReceiver = _order.Contact!">Recibió @_order.Contact (contacto del pedido)</button> }
+                <label><span class="field-label">Foto de la boleta de entrega <span class="required">*</span></span><InputFile OnChange="async e => _deliveryReceiptFile = await EvidencePhoto.ShrinkAsync(e.File)" accept="image/jpeg,image/png,image/webp" capture="environment" /><small>@(selectedDelivery.Evidence.Count > 0 ? "Ya hay boleta adjunta. Puedes añadir otra foto." : "Obligatoria para confirmar. Toma la foto de la boleta firmada.")</small>@if (_deliveryReceiptFile is { } receiptFile) { <small class="chosen-file">✓ @FileLabel(receiptFile)</small> }</label>
                 <p class="workflow-note">¿La cantidad no coincide o la entrega fue parcial? Ajusta las cantidades antes de confirmar o registra la entrega parcial desde Mis entregas.</p>
                 @if (_deliveryDateLocal is { } deliveryDate) { <p role="status">Se registrará la entrega del <strong>@deliveryDate.ToString("dd/MM/yyyy")</strong>. La carga en el sistema quedará registrada por separado.</p> }
                 <div class="workflow-actions"><button type="button" class="workflow-secondary" @onclick="CloseDeliveryForm" disabled="@_saving">Cancelar</button><button type="button" @onclick="CompleteDeliveryAsync" disabled="@(_saving || _deliveryDateLocal is null || string.IsNullOrWhiteSpace(_deliveryReceiver))">@(_saving ? "Registrando…" : "Confirmar unidades entregadas")</button></div>
             }
             else { <p>No hay entregas asignadas pendientes de confirmar. <a href="/app/entregas">Organizar entrega</a>.</p><button type="button" @onclick="CloseDeliveryForm">Cerrar</button> }
             @if (_deliveryErrors.Count > 0) { <div class="action-feedback" role="alert">@foreach (var error in _deliveryErrors) { <p>@error</p> }</div> }
+        </section>
+    }
+
+    @if (_showPaymentForm && _order.Balance > 0)
+    {
+        <section id="payment-form" class="detail-card delivery-registration payment-registration" aria-labelledby="register-payment-title">
+            <h2 id="register-payment-title">Registrar pago</h2>
+            <p>Saldo pendiente <strong>Bs @_order.Balance.ToString("N2")</strong> de Bs @OrderTotal.ToString("N2"). El respaldo es obligatorio.</p>
+            <div class="method-toggle" role="group" aria-label="Método de pago">
+                <button type="button" aria-pressed="@(_paymentMethod == "Qr" ? "true" : "false")" @onclick='() => _paymentMethod = "Qr"'>QR</button>
+                <button type="button" aria-pressed="@(_paymentMethod == "Cash" ? "true" : "false")" @onclick='() => _paymentMethod = "Cash"'>Efectivo</button>
+            </div>
+            <label><span class="field-label">Monto (Bs) <span class="required">*</span></span><input type="number" inputmode="decimal" min="0.01" max="@_order.Balance" step="0.01" @bind="_paymentAmount" /></label>
+            @if (_paymentAmount != decimal.Round(_order.Balance, 2)) { <button type="button" class="link-button full-balance" @onclick="() => _paymentAmount = decimal.Round(_order.Balance, 2)">Cobrar el saldo completo (Bs @_order.Balance.ToString("N2"))</button> }
+            <label><span class="field-label">Fecha real del pago <span class="required">*</span></span><input type="date" @bind="_paymentDate" max="@Today.ToString("yyyy-MM-dd")" /></label>
+            <div class="quick-dates" role="group" aria-label="Fecha rápida del pago"><button type="button" class="@(_paymentDate == Today ? "active" : null)" @onclick="() => _paymentDate = Today">Hoy</button><button type="button" class="@(_paymentDate == Today.AddDays(-1) ? "active" : null)" @onclick="() => _paymentDate = Today.AddDays(-1)">Ayer</button></div>
+            <label><span class="field-label">@(_paymentMethod == "Cash" ? "Foto del efectivo o del recibo firmado" : "Captura del comprobante QR") <span class="required">*</span></span><InputFile OnChange="async e => _paymentEvidence = await EvidencePhoto.ShrinkAsync(e.File)" accept="image/jpeg,image/png,image/webp" capture="@(_paymentMethod == "Cash" ? "environment" : null)" /><small>@(_paymentMethod == "Cash" ? "Se abre la cámara para tomar la foto." : "Sube la captura que envió el cliente.")</small>@if (_paymentEvidence is { } paymentFile) { <small class="chosen-file">✓ @FileLabel(paymentFile)</small> }</label>
+            <label>Observación<input @bind="_paymentNotes" placeholder="Opcional" /></label>
+            @if (_paymentErrors.Count > 0) { <div class="action-feedback" role="alert">@foreach (var error in _paymentErrors) { <p>@error</p> }</div> }
+            <div class="workflow-actions"><button type="button" class="workflow-secondary" @onclick="ClosePaymentForm" disabled="@_savingPayment">@(_order.Status == "Delivered" ? "Registrar después" : "Cancelar")</button><button type="button" @onclick="RegisterPaymentAsync" disabled="@(_savingPayment || _paymentEvidence is null || _paymentAmount <= 0)">@(_savingPayment ? "Guardando…" : $"Guardar pago de Bs {_paymentAmount:N2}")</button></div>
         </section>
     }
 
@@ -86,8 +115,8 @@ else
                 {
                     <p>Fecha real actual: <strong>@DeliveryDates.LocalDate(current.CompletedAtUtc!.Value).ToString("dd/MM/yyyy")</strong></p>
                     @if (current.RecordedAtUtc is { } recorded) { <p>Registrada en el sistema: @recorded.ToOffset(DeliveryDates.BusinessOffset).ToString("dd/MM/yyyy HH:mm")</p> }
-                    <label>Nueva fecha real de entrega <span class="required">*</span><input type="date" @bind="_correctedDateLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /></label>
-                    <label>Motivo de la corrección <span class="required">*</span><input @bind="_dateCorrectionReason" @bind:event="oninput" maxlength="350" placeholder="Ej.: fecha corregida según boleta de entrega" /></label>
+                    <label><span class="field-label">Nueva fecha real de entrega <span class="required">*</span></span><input type="date" @bind="_correctedDateLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /></label>
+                    <label><span class="field-label">Motivo de la corrección <span class="required">*</span></span><input @bind="_dateCorrectionReason" @bind:event="oninput" maxlength="350" placeholder="Ej.: fecha corregida según boleta de entrega" /></label>
                     <div class="workflow-actions"><button type="button" class="workflow-secondary" @onclick="CloseDateCorrection" disabled="@_saving">Cancelar</button><button type="button" @onclick="CorrectDeliveryDateAsync" disabled="@(_saving || _correctedDateLocal is null || string.IsNullOrWhiteSpace(_dateCorrectionReason))">@(_saving ? "Guardando…" : "Guardar fecha corregida")</button></div>
                 }
             }
@@ -97,10 +126,11 @@ else
     }
 
     <section class="order-facts" aria-label="Resumen rápido del pedido">
-        <div><small>@(_order.DeliveredAtUtc is null ? "Fecha prometida" : "Fecha real de entrega")</small><strong>@(_order.DeliveredAtUtc is { } actual ? DeliveryDates.LocalDate(actual).ToString("dd/MM/yyyy") : _order.PromisedAtUtc?.ToLocalTime().ToString("dd/MM/yyyy") ?? "Sin definir")</strong>@if (_order.DeliveredAtUtc is not null) { <small>Prometida: @(_order.PromisedAtUtc?.ToLocalTime().ToString("dd/MM/yyyy") ?? "Sin definir")</small> }</div>
+        <div><small>@(_order.DeliveredAtUtc is null ? "Fecha prometida" : "Fecha real de entrega")</small><strong>@(_order.DeliveredAtUtc is { } actual ? DeliveryDates.LocalDate(actual).ToString("dd/MM/yyyy") : PromisedText ?? "Sin definir")</strong>@if (_order.DeliveredAtUtc is not null) { <small>Prometida: @(PromisedText ?? "Sin definir")</small> }</div>
         <div><small>Venta</small><strong>@SoldQuantity uds</strong><small>@ReplacementQuantity reposición · @TastingQuantity degustación</small></div>
         <div class="physical-fact"><small>A entregar</small><strong>@TotalQuantity uds</strong></div>
-        <div class="money-fact"><small>A cobrar</small><strong>Bs @OrderTotal.ToString("N2")</strong></div>
+        @if (IsDraft) { <div class="money-fact"><small>A cobrar</small><strong>Bs @OrderTotal.ToString("N2")</strong></div> }
+        else { <div class="money-fact @(_order.Balance <= 0 ? "settled" : null)"><small>@(_order.Balance <= 0 ? "Pagado" : "Saldo por cobrar")</small><strong>Bs @((_order.Balance <= 0 ? _order.Paid : _order.Balance).ToString("N2"))</strong><small>de Bs @OrderTotal.ToString("N2")</small></div> }
     </section>
 
     <div class="detail-grid">
@@ -110,7 +140,7 @@ else
                 <section class="detail-card commercial-card">
                     <header><div><small>Datos comerciales</small><h2>Cliente y sucursal</h2></div><span class="draft-note">Se guarda como pendiente</span></header>
                     <div class="form-grid commercial-fields">
-                        <label>Cliente <span class="required">*</span>
+                        <label><span class="field-label">Cliente <span class="required">*</span></span>
                             <select @bind="_form.CustomerId" @bind:after="CustomerChanged"><option value="">Selecciona un cliente</option>@foreach (var customer in _customers) { <option value="@customer.Id">@customer.Name</option> }</select>
                         </label>
                         <label>Sucursal / Punto
@@ -143,7 +173,7 @@ else
                     else { <p class="point-empty">Selecciona una sucursal para cargar dirección, contacto y responsable de pago.</p> }
 
                     <div class="form-grid schedule-fields">
-                        <label>Fecha prometida<input type="datetime-local" @bind="_form.PromisedLocal" /><small>Obligatoria al confirmar.</small></label>
+                        <label>Fecha prometida<input type="date" @bind="_form.PromisedLocal" /><small>Obligatoria al confirmar.</small></label>
                         <label>Costo de envío (Bs)<input type="number" min="0" step="0.01" @bind="_form.DeliveryFee" /><small>Opcional. Deja 0 si el envío es gratis.</small></label>
                         <label>Observación general<textarea @bind="_form.Notes" placeholder="Reposición, consignación u otra indicación importante"></textarea></label>
                     </div>
@@ -166,7 +196,7 @@ else
                         @foreach (var line in _order.Lines)
                         {
                             <tr>
-                                <td class="product-name"><strong>@line.Product</strong><small>Estándar: Bs @line.StandardUnitPrice.ToString("N2")</small>@if (line.UnitDiscount > 0) { <small class="line-discount">Descuento: Bs @line.UnitDiscount.ToString("N2") · @line.DiscountReason</small> }@if (line.ReplacementQuantity > 0) { <small>Reposición: @line.ReplacementReason @line.ReplacementNotes</small> }@if (line.TastingQuantity > 0) { <small>Degustación: @line.TastingReason @line.TastingNotes</small> }</td>
+                                <td class="product-name"><strong>@line.Product</strong><small>Lista: Bs @line.StandardUnitPrice.ToString("N2")</small>@if (line.UnitDiscount > 0) { <small class="line-discount">Precio especial: −Bs @line.UnitDiscount.ToString("N2") · @line.DiscountReason</small> }@if (line.ReplacementQuantity > 0) { <small>Reposición: @line.ReplacementReason @line.ReplacementNotes</small> }@if (line.TastingQuantity > 0) { <small>Degustación: @line.TastingReason @line.TastingNotes</small> }</td>
                                 <td data-label="Venta">@line.SaleQuantity</td><td data-label="Reposición">@line.ReplacementQuantity</td><td data-label="Degustación">@line.TastingQuantity</td><td data-label="Total físico"><strong>@line.Quantity</strong></td><td data-label="Precio venta">Bs @line.SoldUnitPrice.ToString("N2")</td><td data-label="Subtotal"><strong>Bs @((line.SaleQuantity * line.SoldUnitPrice).ToString("N2"))</strong></td>
                                 @if (IsDraft) { <td class="product-actions"><button class="text-button danger" @onclick="() => RemoveAsync(line.Id)">Quitar</button></td> } else if (CanEditConfirmedOrder) { <td class="product-actions"><button type="button" class="edit-line-trigger" @onclick="() => OpenLineEditor(line.Id)">Editar cantidades</button></td> }
                             </tr>
@@ -187,10 +217,10 @@ else
                         @if (_order.Status == "Delivered" && RevisionPhysicalTotal > SelectedRevisionLine.Quantity) { <label class="line-editor-reason"><input type="checkbox" @bind="_additionalUnitsAlreadyDelivered" /> Confirmo que las @(RevisionPhysicalTotal - SelectedRevisionLine.Quantity) unidades adicionales ya se entregaron. Se descontarán del stock disponible.</label> }
                         <p class="line-editor-preview" aria-live="polite">Nuevo total del pedido: <strong>Bs @(CorrectedOrderTotal.ToString("N2"))</strong> · Saldo del pedido: <strong>Bs @(Math.Max(0, CorrectedOrderTotal - _order.Paid).ToString("N2"))</strong>@if (_order.Paid > CorrectedOrderTotal) { <span> · El excedente pagado quedará como crédito para revisar.</span> }</p>
                         <div class="line-editor-details">
-                            @if (_revisionReplacementQuantity > 0) { <label>Motivo de reposición <span class="required">*</span><select @bind="_revisionReplacementReason"><option value="">Selecciona un motivo</option>@foreach (var reason in ReplacementReasons) { <option value="@reason">@reason</option> }</select></label><label>Observación de reposición<input @bind="_revisionReplacementNotes" placeholder="Opcional" /></label> }
-                            @if (_revisionTastingQuantity > 0) { <label>Motivo o destino de degustación <span class="required">*</span><select @bind="_revisionTastingReason"><option value="">Selecciona un motivo</option>@foreach (var reason in TastingReasons) { <option value="@reason">@reason</option> }</select></label><label>Observación de degustación<input @bind="_revisionTastingNotes" placeholder="Opcional" /></label> }
+                            @if (_revisionReplacementQuantity > 0) { <label><span class="field-label">Motivo de reposición <span class="required">*</span></span><select @bind="_revisionReplacementReason"><option value="">Selecciona un motivo</option>@foreach (var reason in ReplacementReasons) { <option value="@reason">@reason</option> }</select></label><label>Observación de reposición<input @bind="_revisionReplacementNotes" placeholder="Opcional" /></label> }
+                            @if (_revisionTastingQuantity > 0) { <label><span class="field-label">Motivo o destino de degustación <span class="required">*</span></span><select @bind="_revisionTastingReason"><option value="">Selecciona un motivo</option>@foreach (var reason in TastingReasons) { <option value="@reason">@reason</option> }</select></label><label>Observación de degustación<input @bind="_revisionTastingNotes" placeholder="Opcional" /></label> }
                             <label>Precio por unidad vendida (Bs)<input type="number" min="0" step="0.01" @bind="_revisionPrice" @bind:event="oninput" /></label>
-                            @if (_revisionPrice < RevisionStandardPrice) { <label>Motivo del descuento <span class="required">*</span><input @bind="_revisionDiscountReason" /></label> }
+                            @if (_revisionPrice < RevisionStandardPrice) { <label><span class="field-label">Motivo del precio <span class="optional">opcional</span></span><input @bind="_revisionDiscountReason" placeholder="@AgreedPriceReason" /></label> }
                             <label class="line-editor-reason">Motivo del cambio <span class="required">*</span><input @bind="_lineRevisionReason" placeholder="Ej.: se entregaron 12 unidades de venta en lugar de 10" /></label>
                         </div>
                         @if (_order.Status != "Delivered") { <details class="line-editor-product-change"><summary>Cambiar también el producto</summary><label>Producto<select @bind="_revisionProductId" @bind:after="RevisionProductChanged">@if (!_products.Any(x => x.Id == SelectedRevisionLine.ProductId)) { <option value="@SelectedRevisionLine.ProductId">@SelectedRevisionLine.Product (producto anterior)</option> }@foreach (var product in _products) { <option value="@product.Id">@product.Name</option> }</select></label></details> }
@@ -199,7 +229,7 @@ else
                         <footer>@if (_order.Status != "Delivered") { <button type="button" class="line-editor-remove" @onclick="RemoveConfirmedLineAsync" disabled="@(_saving || _revisionNeedsRefresh)">Retirar línea</button> }<button type="button" class="line-editor-cancel" @onclick="CloseLineEditor" disabled="@_saving">Cancelar</button><button type="button" @onclick="ReviseLineAsync" disabled="@(_saving || _revisionNeedsRefresh)">@(_saving ? "Guardando…" : "Guardar cambio del producto")</button></footer>
                     </section>
                 }
-                @if (_revisionMessage is not null) { <p class="line-feedback line-feedback-success" role="status">@_revisionMessage</p> }
+                @if (_revisionMessage is not null) { <p class="line-feedback line-feedback-success" role="status" data-toast="success">@_revisionMessage</p> }
 
                 @if (IsDraft)
                 {
@@ -217,9 +247,9 @@ else
                         @if (_line.ReplacementQuantity > 0 || _line.TastingQuantity > 0 || _line.SoldPrice < StandardPrice)
                         {
                             <div class="line-conditions">
-                                @if (_line.ReplacementQuantity > 0) { <label>Motivo de reposición <span class="required">*</span><select @bind="_line.ReplacementReason"><option value="">Selecciona</option>@foreach (var reason in ReplacementReasons) { <option value="@reason">@reason</option> }</select></label><label>Observación de reposición<input @bind="_line.ReplacementNotes" placeholder="Opcional" /></label> }
-                                @if (_line.TastingQuantity > 0) { <label>Motivo / destino de degustación <span class="required">*</span><select @bind="_line.TastingReason"><option value="">Selecciona</option>@foreach (var reason in TastingReasons) { <option value="@reason">@reason</option> }</select></label><label>Observación de degustación<input @bind="_line.TastingNotes" placeholder="Opcional" /></label> }
-                                @if (_line.SoldPrice < StandardPrice) { <label class="discount-reason"><small>Precio menor al estándar</small>Motivo del descuento <span class="required">*</span><input @bind="_line.DiscountReason" /></label> }
+                                @if (_line.ReplacementQuantity > 0) { <label><span class="field-label">Motivo de reposición <span class="required">*</span></span><select @bind="_line.ReplacementReason"><option value="">Selecciona</option>@foreach (var reason in ReplacementReasons) { <option value="@reason">@reason</option> }</select></label><label>Observación de reposición<input @bind="_line.ReplacementNotes" placeholder="Opcional" /></label> }
+                                @if (_line.TastingQuantity > 0) { <label><span class="field-label">Motivo / destino de degustación <span class="required">*</span></span><select @bind="_line.TastingReason"><option value="">Selecciona</option>@foreach (var reason in TastingReasons) { <option value="@reason">@reason</option> }</select></label><label>Observación de degustación<input @bind="_line.TastingNotes" placeholder="Opcional" /></label> }
+                                @if (_line.SoldPrice < StandardPrice) { <label class="discount-reason"><small>Precio menor al de lista</small>Motivo del precio <span class="optional">opcional</span><input @bind="_line.DiscountReason" placeholder="@AgreedPriceReason" /></label> }
                             </div>
                         }
                         @if (_lineErrors.Count > 0)
@@ -228,7 +258,7 @@ else
                         }
                         else if (_lineMessage is not null)
                         {
-                            <p class="line-feedback line-feedback-success" role="status">@_lineMessage</p>
+                            <p class="line-feedback line-feedback-success" role="status" data-toast="success">@_lineMessage</p>
                         }
                         <footer><button type="button" @onclick="AddAsync" disabled="@_saving">@(_saving ? "Guardando…" : "+ Añadir producto")</button></footer>
                     </section>
@@ -249,9 +279,9 @@ else
                         <summary>Registrar pedido ya realizado</summary>
                         <p>Úsalo solo para una operación histórica: registra la entrega, descuenta el inventario, crea la venta y genera la cuenta por cobrar cuando corresponda.</p>
                         <div class="form-grid">
-                            <label>Fecha real de entrega según boleta <span class="required">*</span><input type="date" @bind="_completedLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /></label>
-                            <label>Persona receptora <span class="required">*</span><input @bind="_historicalReceiver" placeholder="Nombre de quien recibió" /></label>
-                            <label>Foto de la boleta <span class="required">*</span><InputFile OnChange="e => _historicalEvidence = e.File" accept="image/jpeg,image/png,image/webp" /><small>Obligatoria. JPG, PNG o WebP; máximo 10 MB.</small></label>
+                            <label><span class="field-label">Fecha real de entrega según boleta <span class="required">*</span></span><input type="date" @bind="_completedLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /></label>
+                            <label><span class="field-label">Persona receptora <span class="required">*</span></span><input @bind="_historicalReceiver" placeholder="Nombre de quien recibió" /></label>
+                            <label><span class="field-label">Foto de la boleta <span class="required">*</span></span><InputFile OnChange="async e => _historicalEvidence = await EvidencePhoto.ShrinkAsync(e.File)" accept="image/jpeg,image/png,image/webp" /><small>Obligatoria. JPG, PNG o WebP; máximo 10 MB.</small></label>
                         </div>
                         <button class="historical-action" @onclick="RegisterCompletedOrderAsync" disabled="@(!CanRegisterCompletedOrder)">Registrar pedido ya realizado</button>
                     </details>
@@ -265,7 +295,7 @@ else
             @if (_order.Status is not "Cancelled" and not "Delivered" && !IsDraft)
             {
                 <details class="detail-card edit-section">
-                    <summary>Editar datos generales del pedido</summary>
+                    <summary @onclick="EnsureCustomersAsync">Editar datos generales del pedido</summary>
                     <p>Para cambiar venta, reposición o degustación, usa <strong>Editar</strong> junto al producto en la tabla.</p>
                     <AuthorizeView Policy="@AppPolicies.Administration"><Authorized>
                         <div class="form-grid">
@@ -277,13 +307,13 @@ else
                         <p>Al cambiar el cliente, selecciona su punto y responsable de pago. Solo se permite antes de registrar entregas o cobros.</p>
                     </Authorized></AuthorizeView>
                     <div class="form-grid">
-                        <label>Fecha prometida<input type="datetime-local" @bind="_form.PromisedLocal" /></label>
+                        <label>Fecha prometida<input type="date" @bind="_form.PromisedLocal" /></label>
                         <label>Costo de envío (Bs)<input type="number" min="0" step="0.01" @bind="_form.DeliveryFee" /></label>
                         <label class="wide">Observación<textarea @bind="_form.Notes"></textarea></label>
-                        <label>Motivo del cambio <span class="required">*</span><input @bind="_revisionReason" aria-invalid="@(_configurationErrors.Count > 0)" /></label>
+                        <label><span class="field-label">Motivo del cambio <span class="required">*</span></span><input @bind="_revisionReason" aria-invalid="@(_configurationErrors.Count > 0)" /></label>
                     </div>
                     @if (_configurationErrors.Count > 0) { <div class="action-feedback" role="alert">@foreach (var error in _configurationErrors) { <p>@error</p> }</div> }
-                    @if (_configurationMessage is not null) { <p class="status-message" role="status">@_configurationMessage</p> }
+                    @if (_configurationMessage is not null) { <p class="status-message" role="status" data-toast="success">@_configurationMessage</p> }
                     <button type="button" @onclick="ReviseConfigurationAsync" disabled="@_saving">@(_saving ? "Guardando…" : "Guardar datos generales")</button>
                 </details>
             }
@@ -291,9 +321,9 @@ else
         </main>
 
         <aside>
-            <section class="side-card payment-card"><header><h2>Pago</h2><span class="badge @PaymentClass(_order.PaymentStatus)">@PaymentText(_order.PaymentStatus)</span></header><dl><div><dt>Productos</dt><dd>Bs @ProductSubtotal.ToString("N2")</dd></div><div><dt>Envío</dt><dd>Bs @_form.DeliveryFee.ToString("N2")</dd></div><div><dt>Total</dt><dd>Bs @OrderTotal.ToString("N2")</dd></div><div><dt>Pagado</dt><dd class="paid">Bs @_order.Paid.ToString("N2")</dd></div><div><dt>Saldo</dt><dd class="pending">Bs @_order.Balance.ToString("N2")</dd></div><div><dt>Estado</dt><dd>@PaymentText(_order.PaymentStatus)</dd></div><div><dt>Método</dt><dd>@MethodText(_order.PaymentMethod)</dd></div></dl>@if (_payments.Count > 0) { <h3>Historial de pagos</h3><ul class="payment-history">@foreach (var payment in _payments) { <li><span>@payment.PaymentDateUtc.ToLocalTime().ToString("dd/MM/yyyy · HH:mm") · @MethodText(payment.Method)</span><strong>Bs @payment.Amount.ToString("N2")</strong>@if (payment.EvidenceId != Guid.Empty) { <button class="link-button" @onclick="() => OpenPaymentEvidence(payment.EvidenceId)">Ver comprobante</button> }</li> }</ul> }@if (_paymentEvidenceUrl is not null) { <a class="panel-link" href="@_paymentEvidenceUrl" target="_blank">Abrir comprobante ↗</a> }</section>
-            @if (_order.Status != "Cancelled" && _order.Balance > 0) { <AuthorizeView Policy="@AppPolicies.ManageFinance"><Authorized><details class="side-card payment-entry"><summary>Registrar pago</summary><p>El respaldo es obligatorio.</p><label>Monto<input type="number" min="0.01" max="@_order.Balance" step="0.01" @bind="_paymentAmount" /></label><label>Método<select @bind="_paymentMethod"><option value="Qr">QR</option><option value="Cash">Efectivo</option></select></label><label>Fecha<input type="date" @bind="_paymentDate" /></label><label>Respaldo obligatorio<InputFile OnChange="e => _paymentEvidence = e.File" accept="image/jpeg,image/png,image/webp" /></label><label>Observación<input @bind="_paymentNotes" /></label><button @onclick="RegisterPaymentAsync">Guardar pago</button></details></Authorized></AuthorizeView> }
-            <section class="side-card delivery-card"><header><h2>Entrega</h2></header><dl><div><dt>Fecha prometida</dt><dd>@(_order.PromisedAtUtc?.ToLocalTime().ToString("dd/MM/yyyy") ?? "Sin definir")</dd></div><div><dt>Sucursal</dt><dd>@(_order.DeliveryPoint ?? "Sin asignar")</dd></div><div><dt>Contacto</dt><dd>@(_order.Contact ?? "Sin asignar")</dd></div><div><dt>Repartidor</dt><dd>@(_order.Driver ?? "Sin asignar")</dd></div><div><dt>Estado</dt><dd>@DeliveryText(_order.DeliveryStatus)</dd></div></dl>@if (!string.IsNullOrWhiteSpace(SelectedPoint?.Location)) { <a class="panel-link location-panel-link" href="@SelectedPoint.Location" target="_blank" rel="noopener noreferrer">Abrir ubicación ↗</a> }@if (_order.DeliveryStatus == "InRoute") { <button class="panel-link return-delivery-action" @onclick="ReturnDeliveryToPendingAsync">Volver a pendiente de salida</button> }@if (_order.Status is "Confirmed" or "InPreparation" or "Ready") { <a class="panel-link" href="/app/entregas">Organizar en Entregas →</a> }</section>
+            <section class="side-card payment-card"><header><h2>Pago</h2><span class="badge @PaymentClass(_order.PaymentStatus)">@PaymentText(_order.PaymentStatus)</span></header><dl><div><dt>Productos</dt><dd>Bs @ProductSubtotal.ToString("N2")</dd></div><div><dt>Envío</dt><dd>Bs @_form.DeliveryFee.ToString("N2")</dd></div><div><dt>Total</dt><dd>Bs @OrderTotal.ToString("N2")</dd></div><div><dt>Pagado</dt><dd class="paid">Bs @_order.Paid.ToString("N2")</dd></div><div><dt>Saldo</dt><dd class="pending">Bs @_order.Balance.ToString("N2")</dd></div><div><dt>Estado</dt><dd>@PaymentText(_order.PaymentStatus)</dd></div><div><dt>Método</dt><dd>@MethodText(_order.PaymentMethod)</dd></div></dl>@if (_payments.Count > 0) { <h3>Historial de pagos</h3><ul class="payment-history">@foreach (var payment in _payments) { <li><span>@DeliveryDates.LocalDate(payment.PaymentDateUtc).ToString("dd/MM/yyyy") · @MethodText(payment.Method)</span><strong>Bs @payment.Amount.ToString("N2")</strong>@if (payment.EvidenceId != Guid.Empty) { <button class="link-button" @onclick="() => OpenPaymentEvidence(payment.EvidenceId)">Ver comprobante</button> }</li> }</ul> }@if (_paymentEvidenceUrl is not null) { <a class="panel-link" href="@_paymentEvidenceUrl" target="_blank">Abrir comprobante ↗</a> }</section>
+            @if (CanRegisterPayment && !_showPaymentForm) { <button type="button" class="side-card side-action" @onclick="() => OpenPaymentFormAsync(scroll: true)">+ Registrar pago · saldo Bs @_order.Balance.ToString("N2")</button> }
+            <section class="side-card delivery-card"><header><h2>Entrega</h2></header><dl><div><dt>Fecha prometida</dt><dd>@(PromisedText ?? "Sin definir")</dd></div><div><dt>Sucursal</dt><dd>@(_order.DeliveryPoint ?? "Sin asignar")</dd></div><div><dt>Contacto</dt><dd>@(_order.Contact ?? "Sin asignar")</dd></div><div><dt>Repartidor</dt><dd>@(_order.Driver ?? "Sin asignar")</dd></div><div><dt>Estado</dt><dd>@DeliveryText(_order.DeliveryStatus)</dd></div></dl>@if (!string.IsNullOrWhiteSpace(SelectedPoint?.Location)) { <a class="panel-link location-panel-link" href="@SelectedPoint.Location" target="_blank" rel="noopener noreferrer">Abrir ubicación ↗</a> }@if (_order.DeliveryStatus == "InRoute") { <button class="panel-link return-delivery-action" @onclick="ReturnDeliveryToPendingAsync">Volver a pendiente de salida</button> }@if (_order.Status is "Confirmed" or "InPreparation" or "Ready") { <a class="panel-link" href="/app/entregas">Organizar en Entregas →</a> }</section>
             <details class="side-card payment-entry"><summary>Adjuntar boleta de entrega</summary><OrderDeliveryEvidenceEditor OrderId="@OrderId" OnSaved="ReloadEvidenceAsync" /></details>
             @if (_deliveryEvidence.Count > 0)
             {
@@ -321,6 +351,7 @@ else
     private bool _showDeliveryNote;
     [Parameter] public Guid OrderId { get; set; }
     [SupplyParameterFromQuery(Name = "accion")] public string? RequestedAction { get; set; }
+    [SupplyParameterFromQuery(Name = "creado")] public string? CreatedAs { get; set; }
     private Guid? _actionOrderId;
     private string? _appliedAction;
     private bool _chooseRevisionLine, _canRegisterDelivery, _showDeliveryForm;
@@ -358,7 +389,74 @@ else
     private IBrowserFile? _paymentEvidence;
     private IBrowserFile? _deliveryReceiptFile, _historicalEvidence;
     private decimal _paymentAmount;
-    private DateTime _paymentDate = DateTime.Today;
+    private DateTime _paymentDate = DeliveryDates.LocalDate(DateTimeOffset.UtcNow);
+    private bool _savingPayment, _showPaymentForm, _canManageFinance;
+    private readonly List<string> _paymentErrors = [];
+    private static DateTime Today => DeliveryDates.LocalDate(DateTimeOffset.UtcNow);
+    private bool CanRegisterPayment => _canManageFinance && _order is { Status: not "Cancelled" and not "Draft", Balance: > 0 };
+    private sealed record ProgressStep(int Number, string Title, string Detail, string State);
+    private bool IsAssigned => _order?.Status == "Delivered" || _order?.DeliveryStatus is "Assigned" or "InRoute" or "Partial" or "Delivered";
+    private IReadOnlyList<ProgressStep> ProgressSteps
+    {
+        get
+        {
+            var order = _order!;
+            var delivered = order.Status == "Delivered";
+            var steps = new (string Title, string Detail, bool Done)[]
+            {
+                ("Confirmado", "Registrado", true),
+                ("Repartidor", IsAssigned ? order.Driver ?? "Asignado" : "Sin asignar", IsAssigned),
+                ("Entregado", delivered && order.DeliveredAtUtc is { } at ? DeliveryDates.LocalDate(at).ToString("dd/MM/yyyy") : order.DeliveryStatus switch { "InRoute" => "En ruta", "Partial" => "Entrega parcial", _ => "Pendiente" }, delivered),
+                ("Cobrado", order.PaymentStatus switch { "Paid" => "Pagado", "Partial" => $"Saldo Bs {order.Balance:N2}", _ => "Sin pago" }, order.PaymentStatus == "Paid" || (delivered && order.Balance <= 0)),
+            };
+            var current = Array.FindIndex(steps, x => !x.Done);
+            return steps.Select((x, i) => new ProgressStep(i + 1, x.Title, x.Detail, x.Done ? "done" : i == current ? "current" : "todo")).ToList();
+        }
+    }
+    private string NextStep => _order switch
+    {
+        { Status: "Delivered", Balance: > 0 } => "payment",
+        { Status: "Delivered" } => "done",
+        _ when CanRegisterDelivery => "delivery",
+        _ when !IsAssigned => "assign",
+        _ => "wait",
+    };
+    private string NextStepTitle => NextStep switch
+    {
+        "payment" => $"Registrar el cobro · saldo Bs {_order!.Balance:N2}",
+        "done" => "Entregado y pagado",
+        "delivery" => "Registrar la entrega",
+        "assign" => "Asignar repartidor",
+        _ => "Esperando la entrega",
+    };
+    private string NextStepText => NextStep switch
+    {
+        "payment" => CanRegisterPayment ? "Adjunta la foto del efectivo o del recibo, o la captura del QR." : "Finanzas registrará el cobro con su respaldo.",
+        "done" => "No queda nada pendiente en este pedido.",
+        "delivery" => "Confirma lo que se entregó con la foto de la boleta firmada. Si cambió la cantidad, ajústala antes.",
+        "assign" => "El pedido todavía no tiene repartidor. Asígnalo desde Entregas.",
+        _ => $"{_order?.Driver ?? "El repartidor"} tiene este pedido en su ruta.",
+    };
+    private static string FileLabel(IBrowserFile file) => $"{file.Name} · {(file.Size >= 1024 * 1024 ? $"{file.Size / 1024d / 1024d:0.0} MB" : $"{Math.Max(1, file.Size / 1024)} KB")}";
+    private async Task OpenPaymentFormAsync(DateTime? date = null, bool scroll = false)
+    {
+        if (!CanRegisterPayment) return;
+        CloseLineEditor(); CloseDeliveryForm(); CloseDateCorrection();
+        _paymentErrors.Clear(); _paymentEvidence = null; _paymentNotes = string.Empty;
+        _paymentAmount = decimal.Round(_order!.Balance, 2);
+        _paymentDate = date ?? Today;
+        _showPaymentForm = true;
+        if (scroll) _scrollTarget = "payment-form";
+        await Task.CompletedTask;
+    }
+    private string? _scrollTarget;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_scrollTarget is not { } target) return;
+        _scrollTarget = null;
+        try { await JS.InvokeVoidAsync("tentacionSana.scrollToElement", target); } catch (JSDisconnectedException) { }
+    }
+    private void ClosePaymentForm() { _showPaymentForm = false; _paymentErrors.Clear(); _paymentEvidence = null; }
     private DateTime? _completedLocal;
     private string _historicalReceiver = "";
     private Guid? _revisionLineId;
@@ -367,6 +465,7 @@ else
     private Guid _revisionProductId;
     private int _revisionSaleQuantity = 1, _revisionReplacementQuantity, _revisionTastingQuantity;
     private bool _additionalUnitsAlreadyDelivered;
+    private const string AgreedPriceReason = "Precio acordado con el cliente";
     private decimal _revisionPrice;
     private string? _revisionDiscountReason, _revisionReplacementReason, _revisionReplacementNotes, _revisionTastingReason, _revisionTastingNotes;
     private static readonly string[] ReplacementReasons = ["Producto dañado", "Producto vencido", "Problema de conservación", "Error de entrega", "Producto defectuoso", "Acuerdo comercial", "Otro"];
@@ -407,18 +506,29 @@ else
         var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
         _canCorrectDelivered = (await AuthorizationService.AuthorizeAsync(state.User, AppPolicies.Administration)).Succeeded;
         _canRegisterDelivery = _canCorrectDelivered || (await AuthorizationService.AuthorizeAsync(state.User, AppPolicies.ManageDeliveries)).Succeeded;
-        _customers = await Service.CustomerOptionsAsync(); _products = await Service.ProductOptionsAsync(); await LoadAsync();
+        _canManageFinance = (await AuthorizationService.AuthorizeAsync(state.User, AppPolicies.ManageFinance)).Succeeded;
+        _products = await Service.ProductOptionsAsync(); await LoadAsync(); if (IsDraft) await EnsureCustomersAsync(); // Los clientes solo hacen falta para editar datos generales.
         if (_actionOrderId != OrderId || _appliedAction != RequestedAction)
         {
-            CloseLineEditor(); CloseDeliveryForm(); CloseDateCorrection(); _chooseRevisionLine = false;
+            CloseLineEditor(); CloseDeliveryForm(); CloseDateCorrection(); ClosePaymentForm(); _chooseRevisionLine = false;
             _actionOrderId = OrderId; _appliedAction = RequestedAction;
+            if (CreatedAs is not null && _order is not null) _message = CreatedAs == "borrador" ? $"Borrador del pedido #{_order.Number} guardado." : $"Pedido #{_order.Number} creado y confirmado.";
             if (RequestedAction == "cantidades" && CanEditConfirmedOrder) BeginQuantityEdit();
             if (RequestedAction == "entrega" && CanRegisterDelivery) await OpenDeliveryAsync();
+            if (RequestedAction == "entrega" && _showDeliveryForm) _scrollTarget = "delivery-form";
+            if (RequestedAction == "pago" && CanRegisterPayment) await OpenPaymentFormAsync(scroll: true);
         }
+    }
+    private bool _customersLoaded;
+    private async Task EnsureCustomersAsync()
+    {
+        if (_customersLoaded) return;
+        _customers = await Service.CustomerOptionsAsync();
+        _customersLoaded = true;
     }
     private void BeginQuantityEdit()
     {
-        CloseDeliveryForm(); CloseDateCorrection();
+        CloseDeliveryForm(); CloseDateCorrection(); ClosePaymentForm();
         if (_order?.Lines.Count == 1) OpenLineEditor(_order.Lines[0].Id);
         else _chooseRevisionLine = true;
     }
@@ -426,10 +536,10 @@ else
     private async Task OpenDeliveryAsync()
     {
         if (_saving || !CanRegisterDelivery) return;
-        _saving = true; CloseLineEditor(); CloseDateCorrection(); CloseDeliveryForm(); _showDeliveryForm = true; _deliveryReceiver = ""; _deliveryReceiptFile = null; _deliveryDateLocal = null; _deliveryKey = Guid.NewGuid().ToString("N");
+        _saving = true; CloseLineEditor(); CloseDateCorrection(); CloseDeliveryForm(); ClosePaymentForm(); _showDeliveryForm = true; _scrollTarget = "delivery-form"; _deliveryReceiver = ""; _deliveryReceiptFile = null; _deliveryDateLocal = null; _deliveryKey = Guid.NewGuid().ToString("N");
         try
         {
-            var items = await DeliveryService.ListAsync();
+            var items = await DeliveryService.ListForOrderAsync(OrderId);
             var deliveries = new List<DeliveryDetail>();
             var userId = await UserId();
             foreach (var item in items.Where(x => x.OrderNumber == _order!.Number && (_canCorrectDelivered || x.DriverUserId == userId) && x.Status is "Assigned" or "InRoute" or "Partial"))
@@ -461,8 +571,14 @@ else
             var lines = delivery.Lines.Where(x => x.PendingQuantity > 0).Select(x => new CompleteLine(x.Id, x.PendingSaleQuantity, x.PendingReplacementQuantity, x.PendingTastingQuantity)).ToList();
             var result = await DeliveryService.CompleteAsync(new(delivery.Id, delivery.Version, _deliveryKey, _deliveryReceiver, lines, 0, null, null, false, DeliveryDates.ToUtc(_deliveryDateLocal.Value)), await UserId());
             if (!result.Succeeded) { _deliveryErrors.AddRange(result.Errors); return; }
-            CloseDeliveryForm(); _message = "Entrega registrada. Las unidades entregadas y la cuenta por cobrar se actualizaron. Puedes registrar el pago en la sección Pago.";
-            try { await LoadAsync(); }
+            var deliveredOn = _deliveryDateLocal.Value;
+            CloseDeliveryForm(); _message = "Entrega registrada. Las unidades entregadas y la cuenta por cobrar se actualizaron.";
+            try
+            {
+                await LoadAsync();
+                // Encadena el cobro: el pago suele hacerse el mismo día de la entrega.
+                if (CanRegisterPayment) { await OpenPaymentFormAsync(deliveredOn, scroll: true); _message = "Entrega registrada. Ahora registra el cobro, o elige «Registrar después»."; }
+            }
             catch (Exception ex) { LoggerFactory.CreateLogger("OrderDetail").LogError(ex, "La entrega del pedido {OrderId} se registró, pero no se pudo recargar", OrderId); _message = "La entrega se registró. Recarga el pedido para consultar las cantidades y el saldo actualizados."; }
         }
         catch (Exception ex) { LoggerFactory.CreateLogger("OrderDetail").LogError(ex, "No se pudo registrar la entrega del pedido {OrderId}", OrderId); _deliveryErrors.Add("No se pudo confirmar el resultado. Recarga el pedido para comprobar su estado antes de intentar otra vez."); }
@@ -473,10 +589,10 @@ else
     private async Task OpenDateCorrectionAsync()
     {
         if (_saving || !_canCorrectDelivered) return;
-        _saving = true; CloseLineEditor(); CloseDeliveryForm(); CloseDateCorrection(); _showDateCorrection = true;
+        _saving = true; CloseLineEditor(); CloseDeliveryForm(); CloseDateCorrection(); ClosePaymentForm(); _showDateCorrection = true;
         try
         {
-            var items = await DeliveryService.ListAsync();
+            var items = await DeliveryService.ListForOrderAsync(OrderId);
             var deliveries = new List<DeliveryDetail>();
             foreach (var item in items.Where(x => x.OrderNumber == _order!.Number && x.DeliveredQuantity > 0))
             {
@@ -504,7 +620,7 @@ else
         catch (Exception ex) { LoggerFactory.CreateLogger("OrderDetail").LogError(ex, "No se pudo completar la corrección de fecha del pedido {OrderId}", OrderId); _dateCorrectionErrors.Add("No se pudo confirmar el resultado. Recarga el pedido para comprobar si la fecha se guardó antes de intentar otra vez."); }
         finally { _saving = false; }
     }
-    private async Task LoadAsync(CancellationToken ct = default) { _order = await Service.GetAsync(OrderId, ct); _payments = await DeliveryService.PaymentsAsync(OrderId, ct); _deliveryEvidence = await DeliveryService.GetOrderEvidenceAsync(OrderId, ct); if (_order is null) return; _form = new() { CustomerId = _order.CustomerId, DeliveryPointId = _order.DeliveryPointId, ContactId = _order.ContactId, PayerId = _order.PaymentResponsiblePartyId, PromisedLocal = _order.PromisedAtUtc?.ToLocalTime().DateTime, Notes = _order.Notes, DeliveryFee = _order.DeliveryFee }; _pointImageUrl = _order.DeliveryPointId is null ? null : await PointImageService.GetUrlAsync(_order.DeliveryPointId.Value, ct); if (_paymentAmount <= 0) _paymentAmount = _order.Balance; }
+    private async Task LoadAsync(CancellationToken ct = default) { _order = await Service.GetAsync(OrderId, ct); _payments = await DeliveryService.PaymentsAsync(OrderId, ct); _deliveryEvidence = await DeliveryService.GetOrderEvidenceAsync(OrderId, ct); if (_order is null) return; _form = new() { CustomerId = _order.CustomerId, DeliveryPointId = _order.DeliveryPointId, ContactId = _order.ContactId, PayerId = _order.PaymentResponsiblePartyId, PromisedLocal = _order.PromisedAtUtc is { } promised ? DeliveryDates.LocalDate(promised) : null, Notes = _order.Notes, DeliveryFee = _order.DeliveryFee }; _pointImageUrl = _order.DeliveryPointId is null ? null : await PointImageService.GetUrlAsync(_order.DeliveryPointId.Value, ct); if (_paymentAmount <= 0) _paymentAmount = decimal.Round(_order.Balance, 2); }
     private Task CustomerChanged() { _form.DeliveryPointId = null; _form.ContactId = null; _form.PayerId = null; _pointImageUrl = null; return Task.CompletedTask; }
     private async Task PointChanged() { _form.ContactId = SelectedPoint?.ContactId; _form.PayerId = SelectedPoint?.PayerId; _pointImageUrl = _form.DeliveryPointId is null ? null : await PointImageService.GetUrlAsync(_form.DeliveryPointId.Value); }
     private Task ProductChanged() { _line.SoldPrice = _products.FirstOrDefault(x => x.Id == _line.ProductId)?.CurrentPrice ?? 0; return Task.CompletedTask; }
@@ -552,6 +668,7 @@ else
     {
         var draft = _line;
         var standardPrice = StandardPrice;
+        if (draft.SoldPrice < standardPrice && string.IsNullOrWhiteSpace(draft.DiscountReason)) draft.DiscountReason = AgreedPriceReason;
         var result = await Service.AddLineAsync(OrderId, _order!.Version, new(draft.ProductId, draft.SaleQuantity, draft.ReplacementQuantity, draft.TastingQuantity, draft.SoldPrice, draft.DiscountReason, draft.ReplacementReason, draft.ReplacementNotes, draft.TastingReason, draft.TastingNotes), userId);
         if (!result.Succeeded) return result;
         var productName = _products.First(x => x.Id == draft.ProductId).Name;
@@ -722,7 +839,7 @@ else
         if (_order?.Status == "Delivered" && RevisionPhysicalTotal > SelectedRevisionLine?.Quantity && !_additionalUnitsAlreadyDelivered) { _revisionErrors.Add("Confirma que las unidades adicionales ya fueron entregadas. Si aún faltan por entregar, registra una nueva entrega."); return; }
         if (_revisionReplacementQuantity > 0 && string.IsNullOrWhiteSpace(_revisionReplacementReason)) { _revisionErrors.Add("Selecciona el motivo de reposición."); return; }
         if (_revisionTastingQuantity > 0 && string.IsNullOrWhiteSpace(_revisionTastingReason)) { _revisionErrors.Add("Selecciona el motivo o destino de degustación."); return; }
-        if (_revisionPrice < RevisionStandardPrice && string.IsNullOrWhiteSpace(_revisionDiscountReason)) { _revisionErrors.Add("Escribe el motivo del descuento."); return; }
+        if (_revisionPrice < RevisionStandardPrice && string.IsNullOrWhiteSpace(_revisionDiscountReason)) _revisionDiscountReason = AgreedPriceReason;
         if (string.IsNullOrWhiteSpace(_lineRevisionReason)) { _revisionErrors.Add("Escribe el motivo de la modificación."); return; }
         if (_saving) return;
         _saving = true;
@@ -771,7 +888,32 @@ else
     private async Task OpenPaymentEvidence(Guid evidenceId) { var result = await DeliveryService.GetPaymentEvidenceUrlAsync(evidenceId, await UserId()); if (result.Succeeded) _paymentEvidenceUrl = result.Url; else { _errors.Clear(); _errors.AddRange(result.Errors); } }
     private async Task OpenDeliveryEvidence(Guid evidenceId) { var result = await DeliveryEvidenceService.GetSignedUrlAsync(evidenceId, await UserId()); if (result.Succeeded) _deliveryEvidenceUrl = result.Url; else { _errors.Clear(); _errors.AddRange(result.Errors); } }
     private void ClosePhoto() { _paymentEvidenceUrl = null; _deliveryEvidenceUrl = null; }
-    private async Task RegisterPaymentAsync() { _errors.Clear(); if (_paymentEvidence is null) { _errors.Add("Debes adjuntar un respaldo para registrar este pago."); return; } await using var content = _paymentEvidence.OpenReadStream(10 * 1024 * 1024); var paymentDate = new DateTimeOffset(DateTime.SpecifyKind(_paymentDate, DateTimeKind.Local)).ToUniversalTime(); var result = await DeliveryService.RegisterPaymentAsync(new(OrderId, _order!.ReceivableVersion, Guid.NewGuid().ToString("N"), _paymentAmount, _paymentMethod, null, false, _order.Status != "Delivered", paymentDate, _paymentNotes, content, _paymentEvidence.Name, _paymentEvidence.ContentType, _paymentEvidence.Size), await UserId()); if (!result.Succeeded) _errors.AddRange(result.Errors); else { _paymentEvidence = null; _paymentAmount = 0; await LoadAsync(); } }
+    private async Task RegisterPaymentAsync()
+    {
+        if (_savingPayment || _order is null) return;
+        _paymentErrors.Clear();
+        if (_paymentEvidence is null) { _paymentErrors.Add("Adjunta el respaldo del pago."); return; }
+        if (_paymentAmount <= 0 || _paymentAmount > _order.Balance) { _paymentErrors.Add($"El monto debe ser mayor a 0 y no superar el saldo de Bs {_order.Balance:N2}."); return; }
+        if (_paymentDate.Date > Today) { _paymentErrors.Add("La fecha del pago no puede ser futura."); return; }
+        _savingPayment = true;
+        try
+        {
+            var amount = _paymentAmount;
+            await using var content = _paymentEvidence.OpenReadStream(10 * 1024 * 1024);
+            // La fecha elegida es un día de Bolivia; no depende de la zona horaria del servidor.
+            var result = await DeliveryService.RegisterPaymentAsync(new(OrderId, _order.ReceivableVersion, Guid.NewGuid().ToString("N"), amount, _paymentMethod, null, false, _order.Status != "Delivered", DeliveryDates.ToUtc(_paymentDate), _paymentNotes, content, _paymentEvidence.Name, _paymentEvidence.ContentType, _paymentEvidence.Size), await UserId());
+            if (!result.Succeeded) { _paymentErrors.AddRange(result.Errors); return; }
+            ClosePaymentForm(); _paymentAmount = 0; _paymentNotes = string.Empty;
+            await LoadAsync();
+            _message = _order.Balance <= 0 ? $"Pago de Bs {amount:N2} registrado. El pedido quedó pagado." : $"Pago de Bs {amount:N2} registrado. Saldo pendiente: Bs {_order.Balance:N2}.";
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("OrderDetail").LogError(ex, "No se pudo registrar el pago del pedido {OrderId}", OrderId);
+            _paymentErrors.Add("No se pudo confirmar el pago. Recarga el pedido para comprobar si se guardó antes de intentar otra vez.");
+        }
+        finally { _savingPayment = false; }
+    }
     private async Task ReturnDeliveryToPendingAsync()
     {
         if (_saving) return;
@@ -792,7 +934,9 @@ else
     }
     private async Task Handle(OrderOperationResult result, bool resetLine = true) { _errors.Clear(); if (!result.Succeeded) { _errors.AddRange(result.Errors); return; } if (resetLine) _line = new(); await LoadAsync(); }
     private async Task<Guid> UserId() { var state = await AuthenticationStateProvider.GetAuthenticationStateAsync(); return Guid.Parse(state.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value); }
-    private static DateTimeOffset? UtcDate(DateTime? date) => date is null ? null : new DateTimeOffset(DateTime.SpecifyKind(date.Value, DateTimeKind.Local)).ToUniversalTime();
+    private string? PromisedText => _order?.PromisedAtUtc is { } promised ? DeliveryDates.LocalDate(promised).ToString("dd/MM/yyyy") : null;
+    // La fecha prometida es solo un día de Bolivia; no depende de la zona horaria del servidor.
+    private static DateTimeOffset? UtcDate(DateTime? date) => date is null ? null : DeliveryDates.PromisedUtc(date.Value);
     private static string Text(string? status) => status switch { "Delivered" => "Entregado", "Cancelled" => "Cancelado", _ => "Pendiente" };
     private static string PaymentText(string status) => status switch { "Pending" => "Sin pago", "Partial" => "Parcial", "Paid" => "Pagado", _ => status };
     private static string MethodText(string? method) => method switch { "Qr" => "QR", "Cash" => "Efectivo", "Transfer" => "Transferencia", "Mixed" => "Mixto", _ => "—" };
@@ -804,4 +948,12 @@ else
     private static string WhatsApp(string phone) { var digits = new string(phone.Where(char.IsDigit).ToArray()); if (digits.Length == 8) digits = "591" + digits; return $"https://wa.me/{digits}"; }
     private sealed class Form { public Guid CustomerId { get; set; } public Guid? DeliveryPointId { get; set; } public Guid? ContactId { get; set; } public Guid? PayerId { get; set; } public DateTime? PromisedLocal { get; set; } public string? Notes { get; set; } public decimal DeliveryFee { get; set; } }
     private sealed class LineForm { public Guid ProductId { get; set; } public int SaleQuantity { get; set; } = 1; public int ReplacementQuantity { get; set; } public int TastingQuantity { get; set; } public decimal SoldPrice { get; set; } public string? DiscountReason { get; set; } public string? ReplacementReason { get; set; } public string? ReplacementNotes { get; set; } public string? TastingReason { get; set; } public string? TastingNotes { get; set; } }
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IOrderManagementService Service => Scoped<IOrderManagementService>();
+    private IDeliveryService DeliveryService => Scoped<IDeliveryService>();
+    private IDeliveryEvidenceService DeliveryEvidenceService => Scoped<IDeliveryEvidenceService>();
+    private IDeliveryPointImageService PointImageService => Scoped<IDeliveryPointImageService>();
 }

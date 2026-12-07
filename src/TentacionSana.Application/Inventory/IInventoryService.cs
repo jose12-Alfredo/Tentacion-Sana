@@ -44,7 +44,9 @@ public sealed record ReservationDemand(Guid ReservationId,Guid OrderId,int Short
 public sealed record ReservationAssignment(Guid ReservationId,Guid OrderId,int Quantity);
 public sealed record CreateSupplyCommand(string Name,string BaseUnit,string PurchasePresentation,decimal BaseQuantityPerPackage);
 public sealed record UpdateSupplyCommand(Guid SupplyId,string Name,string BaseUnit,string PurchasePresentation,decimal BaseQuantityPerPackage);
-public sealed record PurchaseCommand(Guid SupplyId,DateTimeOffset PurchasedAtUtc,string BaseUnit,string PurchasePresentation,decimal BaseQuantityPerPackage,decimal PackageQuantity,decimal UnitPrice,string PaymentMethod="",Stream? EvidenceContent=null,string? EvidenceFileName=null,string? EvidenceContentType=null,long EvidenceLength=0);
+/// <summary>Una compra con su comprobante y un único pago que cubre todas las líneas.</summary>
+public sealed record PurchaseCommand(DateTimeOffset PurchasedAtUtc,string? SupplierName,string PaymentMethod,IReadOnlyList<PurchaseLineCommand> Lines,Stream? EvidenceContent=null,string? EvidenceFileName=null,string? EvidenceContentType=null,long EvidenceLength=0);
+public sealed record PurchaseLineCommand(Guid SupplyId,string PurchasePresentation,decimal BaseQuantityPerPackage,decimal PackageQuantity,decimal UnitPrice);
 public sealed record UpdatePurchaseCommand(Guid PurchaseId,DateTimeOffset PurchasedAtUtc,string PurchasePresentation,decimal BaseQuantityPerPackage,decimal PackageQuantity,decimal UnitPrice,string Reason);
 public sealed record CorrectSupplyEntryPriceCommand(Guid MovementId,decimal BaseUnitCost,string Reason);
 public sealed record SupplyCountCommand(Guid SupplyId,decimal CountedQuantity,string Reason,decimal? PricePerPackage=null);
@@ -56,11 +58,12 @@ public sealed record SupplyStockItem(Guid Id,string Name,string Unit,string Purc
 }
 public sealed record SupplyRequirement(Guid SupplyId,string Supply,string Unit,decimal Required,decimal Stock,decimal Shortage,string PurchasePresentation,decimal BaseQuantityPerPackage,decimal PackagesToBuy,decimal? EstimatedCost);
 public sealed record SupplyPurchaseItem(Guid Id,string Supply,DateTimeOffset PurchasedAtUtc,decimal Packages,string Presentation,decimal BaseQuantity,string Unit,decimal UnitPrice,decimal TotalPrice,string RegisteredBy);
+public sealed record SupplyPurchaseReceiptItem(Guid Id,DateTimeOffset PurchasedAtUtc,string? Supplier,string PaymentMethod,decimal Total,string RegisteredBy,IReadOnlyList<SupplyPurchaseItem> Lines);
 public sealed record SupplyMovementItem(Guid Id,string Supply,string Unit,string Kind,decimal Quantity,string Reason,DateTimeOffset AtUtc);
 public sealed record SupplyCostHistory(Guid SupplyId,string Supply,string Unit,decimal CurrentStock,decimal? CurrentAverageUnitCost,IReadOnlyList<SupplyCostHistoryEntry> Entries);
 public sealed record SupplyCostHistoryEntry(Guid MovementId,Guid? PurchaseId,DateTimeOffset RegisteredAtUtc,DateTimeOffset? PurchasedAtUtc,string Kind,string Detail,decimal Quantity,decimal? BaseUnitCost,decimal? AverageUnitCostAfter,decimal StockAfter,string? PurchasePresentation,decimal? PackageQuantity,decimal? BaseQuantityPerPackage,decimal? PricePerPackage,decimal? TotalPrice);
 public sealed record ProductWithoutRecipe(Guid ProductId,string Product,int UnitsToProduce);
-public sealed record SupplyInventoryDashboard(IReadOnlyList<SupplyStockItem> Supplies,IReadOnlyList<SupplyRequirement> Requirements,IReadOnlyList<SupplyPurchaseItem> RecentPurchases,IReadOnlyList<SupplyMovementItem> RecentMovements,IReadOnlyList<ProductWithoutRecipe> ProductsWithoutRecipe);
+public sealed record SupplyInventoryDashboard(IReadOnlyList<SupplyStockItem> Supplies,IReadOnlyList<SupplyRequirement> Requirements,IReadOnlyList<SupplyPurchaseReceiptItem> RecentPurchases,IReadOnlyList<SupplyMovementItem> RecentMovements,IReadOnlyList<ProductWithoutRecipe> ProductsWithoutRecipe);
 public sealed record RecipeLineDetail(Guid SupplyId,string Supply,string Unit,decimal RequiredQuantity);
 public sealed record RecipeDetail(Guid Id,Guid ProductId,string Name,int Version,decimal YieldQuantity,IReadOnlyList<RecipeLineDetail> Lines);
 public static class ProductionQuantities

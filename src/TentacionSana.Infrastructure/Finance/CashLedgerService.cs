@@ -43,18 +43,21 @@ public sealed class CashLedgerService(ApplicationDbContext db, IOptions<Cloudina
         var payables = await db.CashPayables.AsNoTracking().OrderByDescending(x => x.CreatedAtUtc).ToListAsync(cancellationToken);
         var userIds = payables.Select(x => x.CreatedByUserId).Distinct().ToList();
         var names = await db.Users.AsNoTracking().Where(x => userIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.DisplayName, cancellationToken);
-        var purchaseIds = payables.Select(x => x.SupplyPurchaseId).ToList();
-        var purchases = await db.SupplyPurchases.AsNoTracking().Where(x => purchaseIds.Contains(x.Id))
-            .Select(x => new { x.Id, x.SupplyId, x.PurchasedAtUtc }).ToListAsync(cancellationToken);
-        var supplyIds = purchases.Select(x => x.SupplyId).Distinct().ToList();
+        var receiptIds = payables.Select(x => x.SupplyPurchaseReceiptId).ToList();
+        var receipts = await db.SupplyPurchaseReceipts.AsNoTracking().Where(x => receiptIds.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id, x => x.PurchasedAtUtc, cancellationToken);
+        var lines = await db.SupplyPurchases.AsNoTracking().Where(x => receiptIds.Contains(x.ReceiptId))
+            .Select(x => new { x.ReceiptId, x.SupplyId }).ToListAsync(cancellationToken);
+        var supplyIds = lines.Select(x => x.SupplyId).Distinct().ToList();
         var supplies = await db.Supplies.AsNoTracking().Where(x => supplyIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, cancellationToken);
-        var purchaseById = purchases.ToDictionary(x => x.Id);
+        var namesByReceipt = lines.GroupBy(x => x.ReceiptId).ToDictionary(x => x.Key,
+            x => string.Join(", ", x.Select(line => supplies.GetValueOrDefault(line.SupplyId) ?? "Insumo").Distinct()));
         var users = payables.GroupBy(x => x.CreatedByUserId).Select(group => new PayableUserItem(group.Key,
             names.GetValueOrDefault(group.Key) ?? group.First().PersonName, group.Sum(x => x.Amount), group.Sum(x => x.PaidAmount), group.Sum(x => x.Balance)))
             .OrderByDescending(x => x.Balance).ThenBy(x => x.Name).ToList();
-        var items = payables.Select(x => new PayablePurchaseItem(x.Id, x.CreatedByUserId, x.SupplyPurchaseId,
-            purchaseById.TryGetValue(x.SupplyPurchaseId, out var purchase) ? supplies.GetValueOrDefault(purchase.SupplyId) ?? "Insumo" : "Insumo",
-            purchaseById.TryGetValue(x.SupplyPurchaseId, out var dated) ? dated.PurchasedAtUtc : x.CreatedAtUtc,
+        var items = payables.Select(x => new PayablePurchaseItem(x.Id, x.CreatedByUserId, x.SupplyPurchaseReceiptId,
+            namesByReceipt.GetValueOrDefault(x.SupplyPurchaseReceiptId) ?? "Insumo",
+            receipts.TryGetValue(x.SupplyPurchaseReceiptId, out var purchasedAt) ? purchasedAt : x.CreatedAtUtc,
             x.Amount, x.PaidAmount, x.Balance)).ToList();
         var payments = await db.CashMovements.AsNoTracking().Where(x => x.CashPayableId != null)
             .OrderByDescending(x => x.OccurredAtUtc).Select(x => new PayablePaymentItem(x.Id, x.CashPayableId!.Value, x.OccurredAtUtc, x.Account.ToString(), x.Amount))

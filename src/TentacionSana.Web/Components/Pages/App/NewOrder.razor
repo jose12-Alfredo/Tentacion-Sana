@@ -1,0 +1,491 @@
+@page "/app/pedidos/nuevo"
+@layout AdminLayout
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@attribute [Authorize(Policy = AppPolicies.ManageSales)]
+@using Microsoft.Extensions.DependencyInjection
+@inherits OwningComponentBase
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject NavigationManager Navigation
+
+<PageTitle>Nuevo pedido | Tentación Sana</PageTitle>
+
+<a class="back-link" href="/app/pedidos">← Volver a pedidos</a>
+<header class="composer-heading">
+    <small>Nueva venta</small>
+    <h1>Nuevo pedido</h1>
+    <p>Elige el cliente, marca los productos y confirma. Todo se guarda de una vez.</p>
+</header>
+
+@if (_customers is null)
+{
+    <div class="composer-loading">Cargando clientes y productos…</div>
+}
+else
+{
+    <div class="composer">
+        <section class="step-card" aria-labelledby="step-customer">
+            <header><span class="step-number">1</span><h2 id="step-customer">Cliente</h2></header>
+            @if (_creatingCustomer)
+            {
+                <div class="inline-form" role="group" aria-label="Crear cliente nuevo">
+                    <div class="segmented" role="radiogroup" aria-label="Tipo de cliente">
+                        <button type="button" role="radio" aria-checked="@(!IsNewCompany)" class="@(!IsNewCompany ? "active" : null)" @onclick='() => _newCustomer.Kind = "Individual"'>Persona</button>
+                        <button type="button" role="radio" aria-checked="@IsNewCompany" class="@(IsNewCompany ? "active" : null)" @onclick='() => _newCustomer.Kind = "Company"'>Empresa o negocio</button>
+                    </div>
+                    <div class="field-grid">
+                        <label>Nombre <span class="required">*</span><input @bind="_newCustomer.Name" @bind:event="oninput" autocomplete="off" placeholder="@(IsNewCompany ? "Ej.: Gimnasio Fuerza" : "Ej.: María Pérez")" /></label>
+                        <label>Teléfono / WhatsApp <span class="optional">opcional</span><input type="tel" inputmode="tel" @bind="_newCustomer.Phone" placeholder="Ej.: 70000000" /></label>
+                        @if (IsNewCompany)
+                        {
+                            <label>Tipo de negocio<select @bind="_newCustomer.Category">@foreach (var category in Categories) { <option value="@category.Value">@category.Text</option> }</select></label>
+                            <label>Nombre de la sucursal<input @bind="_newCustomer.PointLabel" placeholder="Principal" /></label>
+                        }
+                        <label class="wide">Dirección de entrega <span class="required">*</span><input @bind="_newCustomer.Address" @bind:event="oninput" placeholder="Calle, número y zona" /></label>
+                        <label class="wide">Ubicación (enlace de Google Maps) <span class="optional">opcional</span><input type="url" inputmode="url" @bind="_newCustomer.Location" placeholder="https://maps.app.goo.gl/…" /></label>
+                    </div>
+                    @ErrorList(_customerErrors)
+                    <footer>
+                        <button type="button" class="secondary-action" @onclick="CancelNewCustomer" disabled="@_busy">Cancelar</button>
+                        <button type="button" class="primary-action" @onclick="SaveNewCustomerAsync" disabled="@(_busy || string.IsNullOrWhiteSpace(_newCustomer.Name) || string.IsNullOrWhiteSpace(_newCustomer.Address))">@(_busy ? "Guardando…" : "Guardar cliente")</button>
+                    </footer>
+                </div>
+            }
+            else if (SelectedCustomer is { } customer)
+            {
+                <div class="selected-customer">
+                    <span class="monogram" aria-hidden="true">@Initials(customer.Name)</span>
+                    <div><strong>@customer.Name</strong>@if (!string.IsNullOrWhiteSpace(customer.Phone)) { <small>@customer.Phone</small> }</div>
+                    <button type="button" class="link-button" @onclick="ClearCustomer" disabled="@_busy">Cambiar</button>
+                </div>
+            }
+            else
+            {
+                <label class="search-field"><span aria-hidden="true">⌕</span><input @bind="_search" @bind:event="oninput" placeholder="Escribe el nombre o teléfono del cliente…" aria-label="Buscar cliente" autocomplete="off" /></label>
+                @if (Matches.Count > 0)
+                {
+                    <ul class="customer-matches">
+                        @foreach (var match in Matches)
+                        {
+                            <li><button type="button" @onclick="() => SelectCustomerAsync(match.Id)"><span class="monogram" aria-hidden="true">@Initials(match.Name)</span><span><strong>@match.Name</strong><small>@PointsText(match)</small></span></button></li>
+                        }
+                    </ul>
+                }
+                else if (!string.IsNullOrWhiteSpace(_search))
+                {
+                    <p class="hint">No hay clientes con «@_search.Trim()».</p>
+                }
+                else if (_customers.Count == 0)
+                {
+                    <p class="hint">Todavía no hay clientes. Crea el primero aquí mismo.</p>
+                }
+                <button type="button" class="add-button" @onclick="StartNewCustomer">+ Cliente nuevo@(string.IsNullOrWhiteSpace(_search) ? "" : $": {_search.Trim()}")</button>
+            }
+        </section>
+
+        <section class="step-card @(SelectedCustomer is null ? "locked" : null)" aria-labelledby="step-point">
+            <header><span class="step-number">2</span><h2 id="step-point">¿Dónde se entrega?</h2></header>
+            @if (SelectedCustomer is not { } owner || _creatingCustomer)
+            {
+                <p class="hint">Primero elige el cliente.</p>
+            }
+            else
+            {
+                @if (owner.DeliveryPoints.Count > 0)
+                {
+                    <div class="point-options" role="radiogroup" aria-label="Dirección de entrega">
+                        @foreach (var point in owner.DeliveryPoints)
+                        {
+                            <button type="button" role="radio" aria-checked="@(point.Id == _pointId)" class="point-option @(point.Id == _pointId ? "active" : null)" @onclick="() => _pointId = point.Id">
+                                <strong>@point.Name</strong><small>@point.Address</small>
+                                @if (!string.IsNullOrWhiteSpace(point.Location)) { <span class="has-map">⌖ Con ubicación</span> }
+                            </button>
+                        }
+                    </div>
+                }
+                else if (!_creatingPoint)
+                {
+                    <p class="hint">Este cliente aún no tiene dirección de entrega.</p>
+                }
+                @if (_creatingPoint)
+                {
+                    <div class="inline-form" role="group" aria-label="Nueva dirección de entrega">
+                        <div class="field-grid">
+                            <label>Nombre <span class="required">*</span><input @bind="_newPoint.Label" @bind:event="oninput" placeholder="@(owner.Kind == "Company" ? "Ej.: Sucursal Equipetrol" : "Ej.: Casa, Trabajo")" /></label>
+                            <label class="wide">Dirección <span class="required">*</span><input @bind="_newPoint.Address" @bind:event="oninput" placeholder="Calle, número y zona" /></label>
+                            <label class="wide">Ubicación (enlace de Google Maps) <span class="optional">opcional</span><input type="url" inputmode="url" @bind="_newPoint.Location" placeholder="https://maps.app.goo.gl/…" /></label>
+                        </div>
+                        @ErrorList(_pointErrors)
+                        <footer>
+                            <button type="button" class="secondary-action" @onclick="() => { _creatingPoint = false; _pointErrors.Clear(); }" disabled="@_busy">Cancelar</button>
+                            <button type="button" class="primary-action" @onclick="SaveNewPointAsync" disabled="@(_busy || string.IsNullOrWhiteSpace(_newPoint.Label) || string.IsNullOrWhiteSpace(_newPoint.Address))">@(_busy ? "Guardando…" : "Guardar dirección")</button>
+                        </footer>
+                    </div>
+                }
+                else
+                {
+                    <button type="button" class="add-button" @onclick="StartNewPoint">+ Otra dirección o sucursal</button>
+                }
+            }
+        </section>
+
+        <section class="step-card" aria-labelledby="step-products">
+            <header><span class="step-number">3</span><h2 id="step-products">Productos</h2></header>
+            @if (_products.Count == 0)
+            {
+                <p class="hint">No hay productos activos. <a href="/app/productos">Revisa los productos</a>.</p>
+            }
+            <ul class="product-rows">
+                @foreach (var product in _products)
+                {
+                    var line = LineFor(product);
+                    <li class="product-row @(line.Units > 0 ? "chosen" : null)" @key="product.Id">
+                        <div class="product-info"><strong>@product.Name</strong>
+                            <label class="unit-price"><span class="sr-only">Precio por unidad de @product.Name</span>Bs <input type="number" min="0" step="0.01" inputmode="decimal" @bind="line.Price" @bind:event="oninput" @bind:after="() => line.PriceTouched = true" /> c/u</label>
+                            @if (line.LastPrice is { } last && line.Price == last && last != line.StandardPrice) { <small class="price-note agreed">Precio acordado con este cliente · lista Bs @line.StandardPrice.ToString("N2")</small> }
+                            else if (line.Price != line.StandardPrice) { <small class="price-note">Precio de lista: Bs @line.StandardPrice.ToString("N2")</small> }
+                        </div>
+                        <div class="stepper" role="group" aria-label="Unidades de venta de @product.Name">
+                            <button type="button" aria-label="Quitar una unidad de @product.Name" @onclick="() => ChangeSale(line, -1)" disabled="@(line.Sale <= 0)">−</button>
+                            <input type="number" min="0" inputmode="numeric" @bind="line.Sale" @bind:event="oninput" aria-label="Unidades de venta de @product.Name" />
+                            <button type="button" aria-label="Agregar una unidad de @product.Name" @onclick="() => ChangeSale(line, 1)">+</button>
+                        </div>
+                        <strong class="row-subtotal">@(line.Sale > 0 ? $"Bs {line.Subtotal:N2}" : "")</strong>
+                        <button type="button" class="more-toggle" aria-expanded="@line.ShowMore" @onclick="() => line.ShowMore = !line.ShowMore">@(line.HasExtras ? "Reposición o degustación ✓" : "Reposición o degustación")</button>
+                        @if (line.ShowMore)
+                        {
+                            <div class="line-extras">
+                                <label>Reposición <span class="optional">no se cobra</span><input type="number" min="0" inputmode="numeric" @bind="line.Replacement" @bind:event="oninput" /></label>
+                                @if (line.Replacement > 0)
+                                {
+                                    <label>Motivo de reposición <span class="required">*</span><select @bind="line.ReplacementReason"><option value="">Selecciona</option>@foreach (var reason in ReplacementReasons) { <option value="@reason">@reason</option> }</select></label>
+                                }
+                                <label>Degustación <span class="optional">no se cobra</span><input type="number" min="0" inputmode="numeric" @bind="line.Tasting" @bind:event="oninput" /></label>
+                                @if (line.Tasting > 0)
+                                {
+                                    <label>Motivo de degustación <span class="required">*</span><select @bind="line.TastingReason"><option value="">Selecciona</option>@foreach (var reason in TastingReasons) { <option value="@reason">@reason</option> }</select></label>
+                                }
+                            </div>
+                        }
+                    </li>
+                }
+            </ul>
+        </section>
+
+        <section class="step-card" aria-labelledby="step-delivery">
+            <header><span class="step-number">4</span><h2 id="step-delivery">Entrega</h2></header>
+            <div class="date-row">
+                <div class="quick-dates" role="group" aria-label="Fechas rápidas">
+                    <button type="button" class="@(_date == Today ? "active" : null)" @onclick="() => _date = Today">Hoy</button>
+                    <button type="button" class="@(_date == Today.AddDays(1) ? "active" : null)" @onclick="() => _date = Today.AddDays(1)">Mañana</button>
+                </div>
+                <label>Fecha de entrega <span class="required">*</span><input type="date" @bind="_date" min="@Today.ToString("yyyy-MM-dd")" /></label>
+            </div>
+            <div class="field-grid">
+                <label>Costo de envío (Bs) <span class="optional">opcional</span><input type="number" min="0" step="0.01" inputmode="decimal" @bind="_fee" @bind:event="oninput" /></label>
+                <label class="wide">Observación <span class="optional">opcional</span><textarea rows="2" @bind="_notes" placeholder="Ej.: entregar antes de las 10:00"></textarea></label>
+            </div>
+        </section>
+
+        <footer class="composer-footer" aria-live="polite">
+            <div class="totals">
+                <span>@ChosenLines.Count producto(s) · @ChosenLines.Sum(x => x.Units) uds</span>
+                <strong>Total Bs @Total.ToString("N2")</strong>
+                @if (_fee > 0) { <small>Incluye envío de Bs @_fee.ToString("N2")</small> }
+            </div>
+            @if (Missing.Count > 0) { <p class="missing">Falta: @string.Join(", ", Missing)</p> }
+            @ErrorList(_errors)
+            @if (_draftId is { } draftId) { <p class="draft-link"><a href="/app/pedidos/@draftId">Abrir el borrador guardado →</a></p> }
+            <div class="footer-actions">
+                <button type="button" class="secondary-action" @onclick="() => SubmitAsync(false)" disabled="@(_busy || !CanSaveDraft)">Guardar borrador</button>
+                <button type="button" class="primary-action" @onclick="() => SubmitAsync(true)" disabled="@(_busy || Missing.Count > 0)">@(_busy ? "Guardando…" : "✓ Confirmar pedido")</button>
+            </div>
+        </footer>
+    </div>
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "cliente")] public Guid? PreselectedCustomerId { get; set; }
+
+    // Esta pantalla usa su propia conexión a la base: así no choca con una consulta que la pantalla anterior
+    // todavía no terminó (todas las páginas de una pestaña comparten la conexión del circuito).
+    private IOrderManagementService OrderService => ScopedServices.GetRequiredService<IOrderManagementService>();
+    private ICustomerManagementService CustomerService => ScopedServices.GetRequiredService<ICustomerManagementService>();
+
+    private static readonly string[] ReplacementReasons = ["Producto dañado", "Producto vencido", "Problema de conservación", "Error de entrega", "Producto defectuoso", "Acuerdo comercial", "Otro"];
+    private static readonly string[] TastingReasons = ["Degustación en punto de venta", "Muestra comercial", "Evento", "Influencer", "Promoción", "Publicidad", "Prueba interna", "Otro"];
+    private static readonly (string Value, string Text)[] Categories = [("Gym", "Gimnasio"), ("HealthStore", "Tienda saludable"), ("Minimarket", "Minimarket"), ("Reseller", "Revendedor"), ("Distributor", "Distribuidor"), ("Other", "Otro")];
+
+    private IReadOnlyList<OrderOption>? _customers;
+    private IReadOnlyList<ProductOption> _products = [];
+    private readonly Dictionary<Guid, LineDraft> _lines = [];
+    private readonly List<string> _customerErrors = [], _pointErrors = [], _errors = [];
+    private string _search = "";
+    private Guid? _customerId, _pointId, _draftId;
+    private bool _creatingCustomer, _creatingPoint, _busy;
+    private NewCustomerForm _newCustomer = new();
+    private NewPointForm _newPoint = new();
+    private DateTime? _date;
+    private decimal _fee;
+    private string? _notes;
+
+    private const string AgreedPriceReason = "Precio acordado con el cliente";
+    private Dictionary<Guid, decimal> _lastPrices = [];
+    private static DateTime Today => DeliveryDates.LocalDate(DateTimeOffset.UtcNow);
+    private bool IsNewCompany => _newCustomer.Kind == "Company";
+    private OrderOption? SelectedCustomer => _customers?.FirstOrDefault(x => x.Id == _customerId);
+    private OrderPointOption? SelectedPoint => SelectedCustomer?.DeliveryPoints.FirstOrDefault(x => x.Id == _pointId);
+    private List<LineDraft> ChosenLines => _products.Select(x => _lines.GetValueOrDefault(x.Id)).OfType<LineDraft>().Where(x => x.Units > 0).ToList();
+    private decimal Total => ChosenLines.Sum(x => x.Subtotal) + Math.Max(0, _fee);
+    private bool CanSaveDraft => SelectedCustomer is not null && !_creatingCustomer && ChosenLines.Count > 0 && ChosenLines.All(x => x.Problem is null);
+
+    private List<OrderOption> Matches
+    {
+        get
+        {
+            var all = _customers ?? [];
+            if (string.IsNullOrWhiteSpace(_search)) return all.Take(6).ToList();
+            var term = Normalize(_search);
+            var digits = new string(_search.Where(char.IsDigit).ToArray());
+            return all.Where(x => Normalize(x.Name).Contains(term) || (digits.Length >= 3 && (x.Phone ?? "").Contains(digits))).Take(8).ToList();
+        }
+    }
+
+    private List<string> Missing
+    {
+        get
+        {
+            var missing = new List<string>();
+            if (SelectedCustomer is null || _creatingCustomer) missing.Add("cliente");
+            if (ChosenLines.Count == 0) missing.Add("al menos un producto");
+            missing.AddRange(ChosenLines.Select(x => x.Problem).OfType<string>());
+            if (_date is null) missing.Add("fecha de entrega");
+            else if (_date < Today) missing.Add("una fecha de hoy en adelante");
+            if (_fee < 0) missing.Add("un costo de envío válido");
+            return missing;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _date = Today.AddDays(1);
+        try
+        {
+            _products = await OrderService.ProductOptionsAsync();
+            _customers = await OrderService.CustomerOptionsAsync();
+        }
+        catch (Exception) when (IsDisposed) { return; } // Se salió de la pantalla antes de terminar de cargar.
+        if (PreselectedCustomerId is { } id && _customers.Any(x => x.Id == id)) await SelectCustomerAsync(id);
+    }
+
+    private LineDraft LineFor(ProductOption product)
+    {
+        if (!_lines.TryGetValue(product.Id, out var line))
+        {
+            var last = _lastPrices.TryGetValue(product.Id, out var lp) ? lp : (decimal?)null;
+            line = new LineDraft { ProductId = product.Id, Name = product.Name, StandardPrice = product.CurrentPrice, Price = last ?? product.CurrentPrice, LastPrice = last };
+            _lines[product.Id] = line;
+        }
+        return line;
+    }
+
+    private static void ChangeSale(LineDraft line, int delta) => line.Sale = Math.Max(0, line.Sale + delta);
+
+    private async Task SelectCustomerAsync(Guid id)
+    {
+        SelectCustomer(id);
+        try { _lastPrices = new(await OrderService.LastPricesForCustomerAsync(id)); }
+        catch (Exception) when (IsDisposed) { return; }
+        if (_customerId != id) return; // Cambió de cliente mientras cargaba.
+        ApplyCustomerPrices();
+    }
+
+    /// <summary>Pone en cada producto el último precio acordado con el cliente, salvo los que ya se cambiaron a mano.</summary>
+    private void ApplyCustomerPrices()
+    {
+        foreach (var line in _lines.Values)
+        {
+            line.LastPrice = _lastPrices.TryGetValue(line.ProductId, out var last) ? last : null;
+            if (!line.PriceTouched) line.Price = line.LastPrice ?? line.StandardPrice;
+        }
+    }
+
+    private void SelectCustomer(Guid id)
+    {
+        _customerId = id;
+        var customer = SelectedCustomer!;
+        _pointId = customer.DeliveryPoints.Count == 1 ? customer.DeliveryPoints[0].Id : null;
+        _pointErrors.Clear();
+        _creatingPoint = customer.DeliveryPoints.Count == 0;
+        _newPoint = new() { Label = customer.Kind == "Company" ? "Principal" : "Domicilio" };
+        _search = "";
+        _draftId = null;
+        _lastPrices = [];
+        ApplyCustomerPrices();
+    }
+
+    private void ClearCustomer() { _customerId = null; _pointId = null; _creatingPoint = false; _pointErrors.Clear(); _lastPrices = []; ApplyCustomerPrices(); }
+
+    private void StartNewCustomer()
+    {
+        var search = _search.Trim();
+        var isPhone = search.Count(char.IsDigit) >= 6 && search.All(x => char.IsDigit(x) || x is ' ' or '+' or '-');
+        _newCustomer = new() { Name = isPhone ? "" : search, Phone = isPhone ? search : null };
+        _customerErrors.Clear();
+        _creatingCustomer = true;
+    }
+
+    private void CancelNewCustomer() { _creatingCustomer = false; _customerErrors.Clear(); }
+
+    private void StartNewPoint()
+    {
+        _newPoint = new() { Label = SelectedCustomer?.DeliveryPoints.Count > 0 ? "" : (SelectedCustomer?.Kind == "Company" ? "Principal" : "Domicilio") };
+        _pointErrors.Clear();
+        _creatingPoint = true;
+    }
+
+    private async Task SaveNewCustomerAsync()
+    {
+        _customerErrors.Clear();
+        _busy = true;
+        try
+        {
+            var form = _newCustomer;
+            var company = form.Kind == "Company";
+            var userId = await UserIdAsync();
+            var created = await CustomerService.CreateCustomerAsync(new(form.Kind, company ? form.Category : "Individual", form.Name, Blank(form.Phone), null, null, true, userId,
+                company ? null : form.Address, company ? null : Blank(form.Location)));
+            if (!created.Succeeded || created.Id is not { } customerId) { _customerErrors.AddRange(created.Errors); return; }
+
+            var pointErrors = new List<string>();
+            Guid? pointId = null;
+            if (company)
+            {
+                var label = string.IsNullOrWhiteSpace(form.PointLabel) ? "Principal" : form.PointLabel.Trim();
+                var point = await CustomerService.AddDeliveryPointAsync(customerId, new("MainLocation", label, form.Address!, null, Blank(form.Location), null, null, null), userId);
+                if (point.Succeeded) pointId = point.Id; else pointErrors.AddRange(point.Errors);
+            }
+
+            _customers = await OrderService.CustomerOptionsAsync();
+            _creatingCustomer = false;
+            SelectCustomer(customerId);
+            if (pointId is not null) _pointId = pointId;
+            if (pointErrors.Count > 0)
+            {
+                // El cliente ya quedó creado: se conserva lo escrito para corregir solo la dirección.
+                _creatingPoint = true;
+                _newPoint = new() { Label = form.PointLabel ?? "Principal", Address = form.Address, Location = form.Location };
+                _pointErrors.AddRange(pointErrors);
+            }
+        }
+        catch { _customerErrors.Add("No se pudo guardar el cliente. Intenta nuevamente."); }
+        finally { _busy = false; }
+    }
+
+    private async Task SaveNewPointAsync()
+    {
+        if (SelectedCustomer is not { } customer) return;
+        _pointErrors.Clear();
+        _busy = true;
+        try
+        {
+            // Una persona usa su mismo contacto y responsable de pago; una empresa factura a su central.
+            var reference = customer.DeliveryPoints.FirstOrDefault();
+            var command = customer.Kind == "Company"
+                ? new DeliveryPointEditCommand("Branch", _newPoint.Label!.Trim(), _newPoint.Address!, null, Blank(_newPoint.Location), null, null, null)
+                : new DeliveryPointEditCommand("Home", _newPoint.Label!.Trim(), _newPoint.Address!, null, Blank(_newPoint.Location), null, reference?.ContactId, reference?.PayerId);
+            var result = await CustomerService.AddDeliveryPointAsync(customer.Id, command, await UserIdAsync());
+            if (!result.Succeeded) { _pointErrors.AddRange(result.Errors); return; }
+            _customers = await OrderService.CustomerOptionsAsync();
+            _pointId = result.Id;
+            _creatingPoint = false;
+        }
+        catch { _pointErrors.Add("No se pudo guardar la dirección. Intenta nuevamente."); }
+        finally { _busy = false; }
+    }
+
+    private async Task SubmitAsync(bool confirm)
+    {
+        _errors.Clear();
+        _draftId = null;
+        if (confirm ? Missing.Count > 0 : !CanSaveDraft) return;
+        var customer = SelectedCustomer!;
+        var point = SelectedPoint;
+        _busy = true;
+        try
+        {
+            var promised = _date is { } date ? DeliveryDates.PromisedUtc(date) : (DateTimeOffset?)null;
+            var configuration = new OrderConfiguration(customer.Id, point?.Id, point?.ContactId, point?.PayerId, promised, Blank(_notes), Math.Max(0, _fee));
+            var lines = ChosenLines.Select(x => new OrderLineCommand(x.ProductId, x.Sale, x.Replacement, x.Tasting, x.Price,
+                x.Price < x.StandardPrice ? Blank(x.DiscountReason) ?? AgreedPriceReason : null,
+                x.Replacement > 0 ? Blank(x.ReplacementReason) : null, null,
+                x.Tasting > 0 ? Blank(x.TastingReason) : null, null)).ToList();
+            var result = await OrderService.CreateOrderAsync(new(configuration, lines, confirm), await UserIdAsync());
+            if (result.Succeeded && result.Id is { } orderId) { Navigation.NavigateTo($"/app/pedidos/{orderId}?creado={(confirm ? "confirmado" : "borrador")}"); return; }
+            _errors.AddRange(result.Errors);
+            if (result.ErrorCode == "SavedAsDraft" && result.Id is { } draftId)
+            {
+                _errors.Insert(0, "El pedido se guardó como borrador, pero no se pudo confirmar:");
+                _draftId = draftId;
+            }
+        }
+        catch { _errors.Add("No se pudo guardar el pedido. Revisa tu conexión e intenta nuevamente."); }
+        finally { _busy = false; }
+    }
+
+    private async Task<Guid> UserIdAsync()
+    {
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        return Guid.Parse(state.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+    }
+
+    private static RenderFragment ErrorList(IReadOnlyList<string> errors) => @<text>@if (errors.Count > 0) { <div class="form-errors" role="alert">@foreach (var error in errors) { <p>@error</p> }</div> }</text>;
+    private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static string PointsText(OrderOption customer) => customer.DeliveryPoints.Count switch { 0 => "Sin dirección de entrega", 1 => customer.DeliveryPoints[0].Address, var n => $"{n} sucursales" };
+    private static string Initials(string name) => string.Concat(name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(x => char.ToUpperInvariant(x[0])));
+    private static string Normalize(string value) => new string(value.Trim().ToLowerInvariant().Normalize(System.Text.NormalizationForm.FormD)
+        .Where(x => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(x) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray());
+
+    private sealed class LineDraft
+    {
+        public Guid ProductId { get; init; }
+        public string Name { get; init; } = "";
+        public decimal StandardPrice { get; init; }
+        public int Sale { get; set; }
+        public int Replacement { get; set; }
+        public int Tasting { get; set; }
+        public decimal Price { get; set; }
+        public string? DiscountReason { get; set; }
+        public string? ReplacementReason { get; set; }
+        public string? TastingReason { get; set; }
+        public bool ShowMore { get; set; }
+        public bool PriceTouched { get; set; }
+        public decimal? LastPrice { get; set; }
+        public int Units => Math.Max(0, Sale) + Math.Max(0, Replacement) + Math.Max(0, Tasting);
+        public decimal Subtotal => Math.Max(0, Sale) * Math.Max(0, Price);
+        public bool HasExtras => Replacement > 0 || Tasting > 0;
+        public string? Problem =>
+            Sale < 0 || Replacement < 0 || Tasting < 0 ? $"{Name}: cantidades válidas"
+            : Price < 0 ? $"{Name}: un precio válido"
+            : Replacement > 0 && string.IsNullOrWhiteSpace(ReplacementReason) ? $"{Name}: motivo de reposición"
+            : Tasting > 0 && string.IsNullOrWhiteSpace(TastingReason) ? $"{Name}: motivo de degustación"
+            : null;
+    }
+
+    private sealed class NewCustomerForm
+    {
+        public string Kind { get; set; } = "Individual";
+        public string Category { get; set; } = "Gym";
+        public string Name { get; set; } = "";
+        public string? Phone { get; set; }
+        public string? PointLabel { get; set; }
+        public string? Address { get; set; }
+        public string? Location { get; set; }
+    }
+
+    private sealed class NewPointForm
+    {
+        public string? Label { get; set; }
+        public string? Address { get; set; }
+        public string? Location { get; set; }
+    }
+}

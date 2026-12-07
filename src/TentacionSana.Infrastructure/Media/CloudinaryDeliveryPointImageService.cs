@@ -40,8 +40,17 @@ public sealed class CloudinaryDeliveryPointImageService(
     {
         var exists = await db.DeliveryPoints.AsNoTracking()
             .AnyAsync(x => x.Id == pointId && x.ImagePublicId != null, ct);
-        return exists ? $"/media/delivery-points/{pointId:N}" : null;
+        return exists ? Url(pointId) : null;
     }
+
+    public async Task<IReadOnlyDictionary<Guid, string?>> GetUrlsAsync(IReadOnlyCollection<Guid> pointIds, CancellationToken ct = default)
+    {
+        var withImage = (await db.DeliveryPoints.AsNoTracking()
+            .Where(x => pointIds.Contains(x.Id) && x.ImagePublicId != null).Select(x => x.Id).ToListAsync(ct)).ToHashSet();
+        return pointIds.Distinct().ToDictionary(x => x, x => withImage.Contains(x) ? Url(x) : null);
+    }
+
+    private static string Url(Guid pointId) => $"/media/delivery-points/{pointId:N}";
 
     public async Task<DeliveryPointImageContent?> GetContentAsync(Guid pointId, CancellationToken ct = default)
     {

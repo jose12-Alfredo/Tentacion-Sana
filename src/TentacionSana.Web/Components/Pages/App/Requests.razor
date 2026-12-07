@@ -1,10 +1,10 @@
 @page "/app/solicitudes"
 @layout AdminLayout
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy = AppPolicies.ManageSales)]
-@inject IProductRequestService RequestService
-@inject IPublicCatalogService CatalogService
 @inject AuthenticationStateProvider AuthenticationStateProvider
+@inject IJSRuntime JS
 
 <PageTitle>Solicitudes | Tentación Sana</PageTitle>
 
@@ -205,6 +205,7 @@ else
             {
                 _errors.AddRange(result.Errors);
             }
+            else await JS.ShowToastAsync("Solicitud convertida en pedido.");
 
             await LoadAsync();
         }
@@ -238,7 +239,7 @@ else
         _errors.Clear();
         var result = await RequestService.ChangeStatusAsync(_selectedRequestId.Value, _targetStatus, _statusReason, await GetCurrentUserIdAsync());
         if (!result.Succeeded) _errors.AddRange(result.Errors);
-        else CancelStatusChange();
+        else { CancelStatusChange(); await JS.ShowToastAsync("Estado de la solicitud actualizado."); }
         await LoadAsync();
     }
 
@@ -273,6 +274,7 @@ else
             _history = null;
             _pendingDeleteRequest = null;
             await LoadAsync();
+            await JS.ShowToastAsync("Solicitud eliminada.");
         }
         catch
         {
@@ -291,7 +293,7 @@ else
             _manualRequest.ContactName, _manualRequest.Phone, _manualRequest.Email, _manualRequest.Notes,
             _manualRequest.Location, _manualRequest.ProductId, _manualRequest.Quantity, await GetCurrentUserIdAsync()));
         if (!result.Succeeded) _errors.AddRange(result.Errors);
-        else _manualRequest = new ManualRequestForm();
+        else { _manualRequest = new ManualRequestForm(); await JS.ShowToastAsync("Solicitud registrada."); }
         await LoadAsync();
     }
 
@@ -321,4 +323,10 @@ else
         public Guid ProductId { get; set; }
         public int Quantity { get; set; } = 1;
     }
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IProductRequestService RequestService => Scoped<IProductRequestService>();
+    private IPublicCatalogService CatalogService => Scoped<IPublicCatalogService>();
 }

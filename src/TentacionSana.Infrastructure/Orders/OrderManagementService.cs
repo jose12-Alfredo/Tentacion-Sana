@@ -25,6 +25,112 @@ public sealed class OrderManagementService(ApplicationDbContext db, TimeProvider
         var now=clock.GetUtcNow(); var order=Order.CreateDraft(customerId,null,userId,now); db.Orders.Add(order); Audit("OrderCreated",order.Id,userId,now); await db.SaveChangesAsync(ct); return Ok(order.Id);
     }
 
+    public async Task<OrderOperationResult> CreateOrderAsync(NewOrderCommand command, Guid userId, CancellationToken ct = default)
+    {
+        if (command.Lines.Count == 0) return Fail("Añade al menos un producto al pedido.");
+        if (command.Lines.Any(x => x.SaleQuantity < 0 || x.ReplacementQuantity < 0 || x.TastingQuantity < 0)) return Fail("Las cantidades no pueden ser negativas.");
+        if (command.Lines.GroupBy(x => x.ProductId).Any(x => x.Count() > 1)) return Fail("Cada producto debe aparecer una sola vez en el pedido.");
+        if (command.Confirm && command.Configuration.PromisedAtUtc is null) return Fail("Define la fecha de entrega antes de confirmar.");
+
+        // Todo el pedido se arma en memoria y se guarda de una sola vez: antes eran 5 pasos que
+        // recargaban el pedido completo cada uno (unas 35 consultas); ahora son unas 6.
+        var c = command.Configuration;
+        var now = clock.GetUtcNow();
+        var customerName = await db.Customers.AsNoTracking().Where(x => x.Id == c.CustomerId && x.IsActive && x.ArchivedAtUtc == null).Select(x => x.Name).SingleOrDefaultAsync(ct);
+        if (customerName is null) return Fail("El cliente no existe o está inactivo.");
+
+        var point = c.DeliveryPointId is { } pointId
+            ? await db.DeliveryPoints.AsNoTracking().Where(x => x.Id == pointId && x.CustomerId == c.CustomerId && x.IsActive)
+                .Select(x => new { x.Kind, x.Label, x.Address, x.Reference, x.Location, x.PaymentResponsiblePartyId }).SingleOrDefaultAsync(ct)
+            : null;
+        if (c.DeliveryPointId is not null && point is null) return Fail("La sucursal, contacto o responsable de pago no pertenece al cliente.");
+        if (c.PaymentResponsiblePartyId is null && point?.PaymentResponsiblePartyId is { } pointPayer) c = c with { PaymentResponsiblePartyId = pointPayer };
+        var contact = c.ContactId is { } contactId
+            ? await db.CustomerContacts.AsNoTracking().Where(x => x.Id == contactId && x.CustomerId == c.CustomerId && x.IsActive).Select(x => new { x.Name, x.Phone }).SingleOrDefaultAsync(ct)
+            : null;
+        var payer = c.PaymentResponsiblePartyId is { } payerId
+            ? await db.PaymentResponsibleParties.AsNoTracking().Where(x => x.Id == payerId && x.CustomerId == c.CustomerId && x.IsActive).Select(x => new { x.Name, x.Kind }).SingleOrDefaultAsync(ct)
+            : null;
+        if ((c.ContactId is not null && contact is null) || (c.PaymentResponsiblePartyId is not null && payer is null)
+            || (point?.Kind == Domain.Customers.DeliveryPointKind.Franchise && payer?.Kind != Domain.Customers.PaymentResponsibleKind.Franchisee))
+            return Fail("La sucursal, contacto o responsable de pago no pertenece al cliente.");
+
+        var productIds = command.Lines.Select(x => x.ProductId).ToList();
+        var products = await db.Products.AsNoTracking().Where(x => productIds.Contains(x.Id)).Select(x => new
+        {
+            x.Id, x.Name, x.IsActive,
+            Price = db.ProductPrices.Where(p => p.ProductId == x.Id && p.EffectiveFromUtc <= now && (p.EffectiveToUtc == null || p.EffectiveToUtc > now))
+                .OrderByDescending(p => p.EffectiveFromUtc).Select(p => (decimal?)p.Amount).FirstOrDefault()
+        }).ToDictionaryAsync(x => x.Id, ct);
+        foreach (var line in command.Lines)
+        {
+            products.TryGetValue(line.ProductId, out var known);
+            var name = known?.Name ?? "Producto";
+            if (known is null || !known.IsActive) return Fail($"{name}: El producto no existe o está inactivo.");
+            if (known.Price is null) return Fail($"{name}: El producto no tiene precio vigente.");
+        }
+        var discounted = command.Lines.FirstOrDefault(x => x.SoldUnitPrice < products[x.ProductId].Price!.Value);
+        if (discounted is not null)
+        {
+            var actor = await users.FindByIdAsync(userId.ToString());
+            if (actor is null || !await users.IsInRoleAsync(actor, AppRoles.Administrator))
+                return Fail($"{products[discounted.ProductId].Name}: El descuento requiere autorización de una persona administradora.");
+        }
+
+        for (var attempt = 1; ; attempt++)
+        {
+            db.ChangeTracker.Clear();
+            var order = Order.CreateDraft(c.CustomerId, null, userId, now);
+            try
+            {
+                order.Configure(c.CustomerId, c.DeliveryPointId, c.ContactId, c.PaymentResponsiblePartyId, c.PromisedAtUtc, c.Notes, userId, now);
+                order.SetDeliveryFee(c.DeliveryFee, userId, now);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return Fail(ex.Message); }
+            foreach (var line in command.Lines)
+            {
+                var product = products[line.ProductId];
+                try
+                {
+                    order.AddLine(product.Id, product.Name, line.SaleQuantity, line.ReplacementQuantity, line.TastingQuantity, product.Price!.Value, line.SoldUnitPrice,
+                        line.DiscountReason, line.ReplacementReason, line.ReplacementNotes, line.TastingReason, line.TastingNotes, userId, now);
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return Fail($"{product.Name}: {ex.Message}"); }
+            }
+            Audit("OrderCreated", order.Id, userId, now);
+            Audit("OrderConfigured", order.Id, userId, now);
+            foreach (var _ in command.Lines) Audit("OrderLineAdded", order.Id, userId, now);
+            if (command.Confirm)
+            {
+                var linesJson = JsonSerializer.Serialize(order.Lines.Where(x => x.IsActive).Select(x => new { x.ProductId, x.ProductName, x.SaleQuantity, x.ReplacementQuantity, x.TastingQuantity, x.Quantity, x.StandardUnitPrice, x.SoldUnitPrice, x.DiscountReason, x.ReplacementReason, x.ReplacementNotes, x.TastingReason, x.TastingNotes }));
+                try { order.Confirm(OrderSnapshot.Create(order.Id, customerName, point?.Label, point?.Address, contact?.Name, contact?.Phone, payer?.Name, now, point?.Reference, point?.Location, linesJson), userId, now); }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { db.ChangeTracker.Clear(); return Fail(ex.Message); }
+                var balances = await db.ProductStockBalances.Where(x => productIds.Contains(x.ProductId)).ToDictionaryAsync(x => x.ProductId, ct);
+                foreach (var group in order.Reservations.GroupBy(x => x.ProductId))
+                {
+                    if (!balances.TryGetValue(group.Key, out var balance)) { balance = TentacionSana.Domain.Inventory.ProductStockBalance.Create(group.Key); db.ProductStockBalances.Add(balance); }
+                    foreach (var reservation in group) reservation.Allocate(balance.Reserve(reservation.Quantity));
+                }
+                Audit("OrderConfirmed", order.Id, userId, now);
+            }
+            db.Orders.Add(order);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                return Ok(order.Id);
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < 3)
+            {
+                // Otro pedido reservó stock del mismo producto al mismo tiempo: se vuelve a calcular.
+            }
+            catch (DbUpdateConcurrencyException) { db.ChangeTracker.Clear(); return Conflict(); }
+            catch (DbUpdateException) { db.ChangeTracker.Clear(); return Fail("No se pudo guardar el pedido en la base de datos. Intenta nuevamente."); }
+        }
+    }
+
+    private Task<int> VersionAsync(Guid orderId, CancellationToken ct) =>
+        db.Orders.AsNoTracking().Where(x => x.Id == orderId).Select(x => x.Version).SingleAsync(ct);
+
     public async Task<OrderOperationResult> ConfigureDraftAsync(Guid id,int version,OrderConfiguration c,Guid user,CancellationToken ct=default)
     {
         c = await ResolvePointPayerAsync(c, ct);
@@ -608,13 +714,21 @@ public sealed class OrderManagementService(ApplicationDbContext db, TimeProvider
     public async Task<OrderDetail?> GetAsync(Guid id,CancellationToken ct=default)
     {
         var o=await db.Orders.AsNoTracking().AsSplitQuery().Include(x=>x.Lines).Include(x=>x.StatusHistory).Include(x=>x.ChangeHistory).Include(x=>x.PromisedDateHistory).Include(x=>x.Reservations).SingleOrDefaultAsync(x=>x.Id==id&&x.ArchivedAtUtc==null,ct); if(o is null)return null;
-        var customer=await db.Customers.Where(x=>x.Id==o.CustomerId).Select(x=>x.Name).SingleAsync(ct);
-        var point=o.DeliveryPointId is null?null:await db.DeliveryPoints.Where(x=>x.Id==o.DeliveryPointId).Select(x=>x.Label).SingleOrDefaultAsync(ct);
-        var contact=o.ContactId is null?null:await db.CustomerContacts.Where(x=>x.Id==o.ContactId).Select(x=>x.Name).SingleOrDefaultAsync(ct);
+        // Datos sueltos del pedido en un solo viaje a la base (antes eran cinco consultas).
+        var extra=await db.Orders.AsNoTracking().Where(x=>x.Id==id).Select(x=>new
+        {
+            Customer=db.Customers.Where(c=>c.Id==x.CustomerId).Select(c=>c.Name).FirstOrDefault(),
+            Point=db.DeliveryPoints.Where(d=>d.Id==x.DeliveryPointId).Select(d=>d.Label).FirstOrDefault(),
+            Contact=db.CustomerContacts.Where(c=>c.Id==x.ContactId).Select(c=>c.Name).FirstOrDefault(),
+            Receivable=db.Receivables.Where(r=>r.OrderId==x.Id).Select(r=>new { r.InvoicedAmount,r.PaidAmount,r.Version }).FirstOrDefault(),
+            DeliveredAt=db.Deliveries.Where(d=>d.OrderId==x.Id).Max(d=>d.CompletedAtUtc)
+        }).SingleAsync(ct);
+        var customer=extra.Customer??"Cliente";
+        var point=o.DeliveryPointId is null?null:extra.Point;
+        var contact=o.ContactId is null?null:extra.Contact;
         var delivery=await db.Deliveries.AsNoTracking().Where(x=>x.OrderId==id).OrderByDescending(x=>x.ScheduledAtUtc).Select(x=>new { x.Id,Status=x.Status.ToString(), Driver=x.DriverUserId==null?null:db.Users.Where(u=>u.Id==x.DriverUserId).Select(u=>u.DisplayName).FirstOrDefault() }).FirstOrDefaultAsync(ct);
-        var deliveryIds=await db.Deliveries.AsNoTracking().Where(x=>x.OrderId==id).Select(x=>x.Id).ToListAsync(ct);
-        var deliveryHistory=await db.DeliveryStatusHistory.AsNoTracking().Where(x=>deliveryIds.Contains(x.DeliveryId)).Select(x=>new OrderHistoryItem(x.ChangedAtUtc,"Entrega",$"{x.PreviousStatus} → {x.NewStatus}: {x.Reason}")).ToListAsync(ct);
-        var receivable=await db.Receivables.AsNoTracking().Where(x=>x.OrderId==id).Select(x=>new { x.InvoicedAmount,x.PaidAmount,x.Version }).SingleOrDefaultAsync(ct);
+        var deliveryHistory=await db.DeliveryStatusHistory.AsNoTracking().Where(x=>db.Deliveries.Any(d=>d.Id==x.DeliveryId&&d.OrderId==id)).Select(x=>new OrderHistoryItem(x.ChangedAtUtc,"Entrega",$"{x.PreviousStatus} → {x.NewStatus}: {x.Reason}")).ToListAsync(ct);
+        var receivable=extra.Receivable;
         var payments=await db.Payments.AsNoTracking().Where(x=>x.OrderId==id&&x.Status==Domain.Deliveries.PaymentStatus.Confirmed).OrderBy(x=>x.ReceivedAtUtc).Select(x=>new { Method=x.Method.ToString(),x.Amount,x.ReceivedAtUtc }).ToListAsync(ct);
         var paymentMethod=PaymentMethod(payments.Select(x=>x.Method)); var paid=receivable?.PaidAmount??payments.Sum(x=>x.Amount); var orderTotal=o.Lines.Where(x=>x.IsActive).Sum(x=>x.LineTotal)+o.DeliveryFee; var balance=Math.Max(0,orderTotal-paid);
         var history=new[]{new OrderHistoryItem(o.CreatedAtUtc,"Pedido","Pedido creado")}.Concat(o.StatusHistory.Select(x=>new OrderHistoryItem(x.ChangedAtUtc,"Estado",$"{x.PreviousStatus} → {x.NewStatus}: {x.Reason}")))
@@ -622,7 +736,7 @@ public sealed class OrderManagementService(ApplicationDbContext db, TimeProvider
             .Concat(o.PromisedDateHistory.Select(x=>new OrderHistoryItem(x.ChangedAtUtc,"Fecha prometida",$"{x.PreviousDateUtc:g} → {x.NewDateUtc:g}")))
             .Concat(deliveryHistory).Concat(payments.Select(x=>new OrderHistoryItem(x.ReceivedAtUtc,"Pago",$"Pago registrado por {PaymentMethodText(x.Method)} · Bs {x.Amount:0.00}"))).OrderByDescending(x=>x.AtUtc).ToList();
         var lines=o.Lines.Where(x=>x.IsActive).Select(x=>{var r=o.Reservations.FirstOrDefault(r=>r.OrderLineId==x.Id&&r.IsActive);return new OrderLineDetail(x.Id,x.ProductId,x.ProductName,x.SaleQuantity,x.ReplacementQuantity,x.TastingQuantity,x.Quantity,x.StandardUnitPrice,x.SoldUnitPrice,x.UnitDiscount,x.DiscountReason,x.ReplacementReason,x.ReplacementNotes,x.TastingReason,x.TastingNotes,r?.ReservedQuantity??0,r?.ShortageQuantity??0);}).ToList();
-        var deliveredAt=await db.Deliveries.Where(x=>x.OrderId==id).MaxAsync(x=>x.CompletedAtUtc,ct);
+        var deliveredAt=extra.DeliveredAt;
         return new(o.Id,o.Number,o.CustomerId,o.DeliveryPointId,o.ContactId,o.PaymentResponsiblePartyId,customer,point,contact,delivery?.Driver,delivery?.Status,o.Status.ToString(),PaymentStatus(paid,balance,payments.Count),paymentMethod,paid,balance,receivable?.Version??1,o.PromisedAtUtc,o.Notes,o.Version,lines,history,o.Reservations.Where(x=>x.IsActive).Sum(x=>x.ShortageQuantity),o.DeliveryFee,deliveredAt);
     }
     public async Task<IReadOnlyList<OrderListItem>> ListAsync(CancellationToken ct=default)
@@ -640,10 +754,18 @@ public sealed class OrderManagementService(ApplicationDbContext db, TimeProvider
         var today=clock.GetLocalNow().Date; var todayPayments=payments.Where(x=>x.PaymentDateUtc.ToLocalTime().Date==today).GroupBy(x=>x.OrderId).ToDictionary(x=>x.Key,x=>new {QrCount=x.Count(y=>y.Method=="Qr"),QrAmount=x.Where(y=>y.Method=="Qr").Sum(y=>y.Amount),CashCount=x.Count(y=>y.Method=="Cash"),CashAmount=x.Where(y=>y.Method=="Cash").Sum(y=>y.Amount)});
         var delivered=deliveries.GroupBy(x=>x.OrderId).ToDictionary(x=>x.Key,x=>new{Total=x.Sum(y=>y.DeliveredQuantity),Sale=x.Sum(y=>y.DeliveredSaleQuantity),Replacement=x.Sum(y=>y.DeliveredReplacementQuantity),Tasting=x.Sum(y=>y.DeliveredTastingQuantity)});
         var deliveryDates=await db.Deliveries.AsNoTracking().Where(x=>ids.Contains(x.OrderId)).GroupBy(x=>x.OrderId).Select(g=>new{OrderId=g.Key,Date=g.Max(x=>x.CompletedAtUtc)}).ToDictionaryAsync(x=>x.OrderId,x=>x.Date,ct);
-        var imageUrls=new Dictionary<Guid,string?>();foreach(var pointId in pointIds)imageUrls[pointId]=await pointImages.GetUrlAsync(pointId,ct);
+        var imageUrls=pointIds.Count==0?new Dictionary<Guid,string?>():await pointImages.GetUrlsAsync(pointIds,ct);
         return orders.Select(x=>{receivables.TryGetValue(x.Id,out var r);todayPayments.TryGetValue(x.Id,out var tp);points.TryGetValue(x.DeliveryPointId??Guid.Empty,out var point);delivered.TryGetValue(x.Id,out var done);var contactId=x.ContactId??point?.ContactId;var paid=r?.PaidAmount??payments.Where(p=>p.OrderId==x.Id).Sum(p=>p.Amount);var balance=Math.Max(0,x.Total-paid);var closed=x.Status is "Delivered" or "Cancelled";var pendingSale=closed?0:Math.Max(0,x.Sale-(done?.Sale??0));var pendingReplacement=closed?0:Math.Max(0,x.Replacement-(done?.Replacement??0));var pendingTasting=closed?0:Math.Max(0,x.Tasting-(done?.Tasting??0));var pending=pendingSale+pendingReplacement+pendingTasting;return new OrderListItem(x.Id,x.Number,customers.GetValueOrDefault(x.CustomerId,"—"),point?.Label,x.DeliveryPointId is null?null:imageUrls.GetValueOrDefault(x.DeliveryPointId.Value),contactId is null?null:contacts.GetValueOrDefault(contactId.Value),point?.Location,x.Status,PaymentStatus(paid,balance,paymentCounts.GetValueOrDefault(x.Id)),methods.GetValueOrDefault(x.Id),tp?.QrCount??0,tp?.QrAmount??0,tp?.CashCount??0,tp?.CashAmount??0,x.PromisedAtUtc,x.Sale,x.Replacement,x.Tasting,x.Quantity,pendingSale,pendingReplacement,pendingTasting,pending,x.Notes,x.Total,paid,balance,x.CreatedAtUtc,x.Version,x.Products,x.DeliveryFee,deliveryDates.GetValueOrDefault(x.Id));}).ToList();
     }
-    public async Task<IReadOnlyList<OrderOption>> CustomerOptionsAsync(CancellationToken ct=default)=>await db.Customers.AsNoTracking().Where(x=>x.IsActive&&x.ArchivedAtUtc==null).OrderBy(x=>x.Name).Select(x=>new OrderOption(x.Id,x.Name,x.DeliveryPoints.Where(y=>y.IsActive).Select(y=>new OrderPointOption(y.Id,y.Label,y.Address,y.Reference,y.Location,y.ContactId,y.PaymentResponsiblePartyId)).ToList(),x.Contacts.Where(y=>y.IsActive).Select(y=>new OrderSubOption(y.Id,y.Name,y.Phone)).ToList(),x.PaymentResponsibleParties.Where(y=>y.IsActive).Select(y=>new OrderSubOption(y.Id,y.Label??y.Name,y.Phone)).ToList())).ToListAsync(ct);
+    public async Task<IReadOnlyList<OrderOption>> CustomerOptionsAsync(CancellationToken ct=default)=>await db.Customers.AsNoTracking().AsSplitQuery().Where(x=>x.IsActive&&x.ArchivedAtUtc==null).OrderBy(x=>x.Name).Select(x=>new OrderOption(x.Id,x.Name,x.DeliveryPoints.Where(y=>y.IsActive).Select(y=>new OrderPointOption(y.Id,y.Label,y.Address,y.Reference,y.Location,y.ContactId,y.PaymentResponsiblePartyId)).ToList(),x.Contacts.Where(y=>y.IsActive).Select(y=>new OrderSubOption(y.Id,y.Name,y.Phone)).ToList(),x.PaymentResponsibleParties.Where(y=>y.IsActive).Select(y=>new OrderSubOption(y.Id,y.Label??y.Name,y.Phone)).ToList(),x.Kind==Domain.Customers.CustomerKind.Company?"Company":"Individual",x.Phone)).ToListAsync(ct);
+    public async Task<IReadOnlyDictionary<Guid,decimal>> LastPricesForCustomerAsync(Guid customerId,CancellationToken ct=default)
+    {
+        var rows=await (from line in db.OrderLines.AsNoTracking()
+                        join order in db.Orders.AsNoTracking() on line.OrderId equals order.Id
+                        where order.CustomerId==customerId&&order.Status!=OrderStatus.Draft&&order.Status!=OrderStatus.Cancelled&&line.IsActive&&line.SaleQuantity>0
+                        select new{line.ProductId,line.SoldUnitPrice,order.CreatedAtUtc}).ToListAsync(ct);
+        return rows.GroupBy(x=>x.ProductId).ToDictionary(g=>g.Key,g=>g.OrderByDescending(x=>x.CreatedAtUtc).First().SoldUnitPrice);
+    }
     public async Task<IReadOnlyList<ProductOption>> ProductOptionsAsync(CancellationToken ct=default){var now=clock.GetUtcNow();return await db.Products.AsNoTracking().Where(x=>x.IsActive).OrderBy(x=>x.Name).Select(x=>new ProductOption(x.Id,x.Name,db.ProductPrices.Where(p=>p.ProductId==x.Id&&p.EffectiveFromUtc<=now&&(p.EffectiveToUtc==null||p.EffectiveToUtc>now)).OrderByDescending(p=>p.EffectiveFromUtc).Select(p=>p.Amount).FirstOrDefault())).ToListAsync(ct);}
 
     private Task<Order?> Load(Guid id,CancellationToken ct)=>db.Orders.AsSplitQuery().Include(x=>x.Lines).Include(x=>x.Reservations).Include(x=>x.ChangeHistory).Include(x=>x.StatusHistory).Include(x=>x.PromisedDateHistory).SingleOrDefaultAsync(x=>x.Id==id,ct);

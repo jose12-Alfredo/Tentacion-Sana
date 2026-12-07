@@ -17,6 +17,11 @@ RUN dotnet publish "TentacionSana.Web.csproj" --configuration Release --no-resto
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 
+# El negocio opera en Bolivia (UTC-4). Sin esto el contenedor corre en UTC y, después de las 20:00,
+# "hoy", "mañana" y "vencido" ya apuntan al día siguiente en las pantallas que usan la hora local.
+RUN apt-get update     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata     && rm -rf /var/lib/apt/lists/*
+ENV TZ=America/La_Paz
+
 # Render entrega las solicitudes al puerto 10000 por defecto.
 ENV ASPNETCORE_ENVIRONMENT=Production \
     ASPNETCORE_URLS=http://+:10000 \

@@ -12,18 +12,22 @@ public sealed record IncomeStatementReport(
     DateOnly To,
     decimal SalesRevenue,
     decimal OtherIncome,
-    decimal ProductionCost,
+    decimal CostOfGoodsSold,
     decimal OtherDirectCosts,
     IReadOnlyList<IncomeStatementLine> OperatingExpenses,
     decimal InventoryPurchases,
     decimal Investments,
-    int ProductionsWithoutCalculatedCost)
+    int SalesWithoutCalculatedCost)
 {
     public IReadOnlyList<IncomeStatementLine> IncomeAccounts { get; init; } = [];
     public IReadOnlyList<IncomeStatementLine> DirectCostAccounts { get; init; } = [];
     public IReadOnlyList<IncomeStatementLine> InvestmentAccounts { get; init; } = [];
+    /// <summary>Costo de reposiciones, degustaciones, muestras y mermas: producto que salió sin venderse.</summary>
+    public decimal GiveawayCost { get; init; }
+    /// <summary>Costo de lo producido en el período. Es informativo: entra al inventario y se vuelve costo al venderse.</summary>
+    public decimal ProducedCost { get; init; }
     public decimal TotalRevenue => SalesRevenue + OtherIncome;
-    public decimal TotalCosts => ProductionCost + OtherDirectCosts;
+    public decimal TotalCosts => CostOfGoodsSold + GiveawayCost + OtherDirectCosts;
     public decimal GrossProfit => TotalRevenue - TotalCosts;
     public decimal TotalOperatingExpenses => OperatingExpenses.Sum(x => x.Amount);
     public decimal NetIncome => GrossProfit - TotalOperatingExpenses;

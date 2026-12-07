@@ -1,8 +1,8 @@
 @page "/app/cuentas-contables"
 @layout AdminLayout
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy = AppPolicies.ManageFinance)]
-@inject IAccountingAccountService Accounts
 @inject AuthenticationStateProvider Auth
 
 <PageTitle>Cuentas contables | Tentación Sana</PageTitle>
@@ -17,7 +17,7 @@
 {
     <div class="accounts-errors" role="alert">@foreach (var error in _errors) { <p>@error</p> }</div>
 }
-@if (_message is not null) { <p class="accounts-ok">@_message</p> }
+@if (_message is not null) { <p class="accounts-ok" data-toast="success">@_message</p> }
 
 <section class="account-creator">
     <div>
@@ -130,4 +130,9 @@
         "Equity" => "Registra aportes del propietario sin tratarlos como ventas.",
         _ => ""
     };
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private IAccountingAccountService Accounts => Scoped<IAccountingAccountService>();
 }

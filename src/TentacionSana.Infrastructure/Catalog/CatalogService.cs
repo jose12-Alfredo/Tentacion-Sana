@@ -252,6 +252,64 @@ public sealed class CatalogService(ApplicationDbContext dbContext, TimeProvider 
         return new(true, []);
     }
 
+    public async Task<ProductDeleteResult> DeleteProductAsync(
+        Guid productId,
+        Guid? userId,
+        CancellationToken cancellationToken = default)
+    {
+        var product = await dbContext.Products.SingleOrDefaultAsync(item => item.Id == productId, cancellationToken);
+        if (product is null) return new(false, false, ["El producto ya no existe."]);
+
+        var now = timeProvider.GetUtcNow();
+        var hasHistory =
+            await dbContext.OrderLines.AnyAsync(x => x.ProductId == productId, cancellationToken)
+            || await dbContext.ProductRequestLines.AnyAsync(x => x.ProductId == productId, cancellationToken)
+            || await dbContext.StockReservations.AnyAsync(x => x.ProductId == productId, cancellationToken)
+            || await dbContext.ProductionBatches.AnyAsync(x => x.ProductId == productId, cancellationToken)
+            || await dbContext.InventoryMovements.AnyAsync(x => x.ProductId == productId, cancellationToken)
+            || await dbContext.StockCounts.AnyAsync(x => x.ProductId == productId, cancellationToken)
+            || await dbContext.RecipeVersions.AnyAsync(x => x.ProductId == productId, cancellationToken)
+            || await dbContext.ProductStockBalances.AnyAsync(x => x.ProductId == productId && (x.PhysicalQuantity != 0 || x.ReservedQuantity != 0), cancellationToken);
+
+        if (hasHistory)
+        {
+            // Con pedidos o inventario no se puede borrar sin perder historial: se desactiva y se oculta.
+            if (product.IsActive) product.Deactivate(now);
+            var publication = await dbContext.ProductPublications.SingleOrDefaultAsync(item => item.ProductId == productId, cancellationToken);
+            if (publication is { IsPublished: true }) publication.Hide();
+            dbContext.AuditEntries.Add(new AuditEntry
+            {
+                Id = Guid.NewGuid(), UserId = userId, Action = "ProductArchived",
+                EntityType = nameof(Product), EntityId = productId.ToString(),
+                PreviousValuesJson = JsonSerializer.Serialize(new { product.Name }),
+                NewValuesJson = JsonSerializer.Serialize(new { IsActive = false, IsPublished = false }), OccurredAtUtc = now
+            });
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return new(true, false, []);
+        }
+
+        dbContext.ProductPrices.RemoveRange(await dbContext.ProductPrices.Where(x => x.ProductId == productId).ToListAsync(cancellationToken));
+        dbContext.ProductCostVersions.RemoveRange(await dbContext.ProductCostVersions.Where(x => x.ProductId == productId).ToListAsync(cancellationToken));
+        dbContext.ProductStockBalances.RemoveRange(await dbContext.ProductStockBalances.Where(x => x.ProductId == productId).ToListAsync(cancellationToken));
+        dbContext.Products.Remove(product);
+        dbContext.AuditEntries.Add(new AuditEntry
+        {
+            Id = Guid.NewGuid(), UserId = userId, Action = "ProductDeleted",
+            EntityType = nameof(Product), EntityId = productId.ToString(),
+            PreviousValuesJson = JsonSerializer.Serialize(new { product.Name, product.Slug }),
+            NewValuesJson = null, OccurredAtUtc = now
+        });
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            return new(false, false, ["No se pudo eliminar porque el producto está en uso. Desactívalo para ocultarlo."]);
+        }
+        return new(true, true, []);
+    }
+
     public async Task<ProductStateResult> SetPublishedAsync(
         Guid productId,
         bool isPublished,

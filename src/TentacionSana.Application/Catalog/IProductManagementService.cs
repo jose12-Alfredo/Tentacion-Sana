@@ -27,4 +27,10 @@ public interface IProductManagementService
         bool isPublished,
         Guid? userId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Borra un producto sin historial; si ya tiene pedidos o inventario, lo desactiva y oculta.</summary>
+    Task<ProductDeleteResult> DeleteProductAsync(
+        Guid productId,
+        Guid? userId,
+        CancellationToken cancellationToken = default);
 }

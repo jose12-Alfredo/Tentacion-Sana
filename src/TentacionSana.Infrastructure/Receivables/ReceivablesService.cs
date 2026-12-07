@@ -11,6 +11,7 @@ using Microsoft.Extensions.Options;
 using TentacionSana.Application.Receivables;
 using TentacionSana.Application.Deliveries;
 using TentacionSana.Domain.Deliveries;
+using TentacionSana.Domain.Finance;
 using TentacionSana.Infrastructure.Auditing;
 using TentacionSana.Infrastructure.Idempotency;
 using TentacionSana.Infrastructure.Media;
@@ -180,6 +181,11 @@ public sealed class ReceivablesService(
             var position = 1;
             foreach (var item in requested) db.PaymentAllocations.Add(PaymentAllocation.Create(payment.Id, item.OrderId, item.Amount, position++, now));
             db.PaymentEvidence.Add(PaymentEvidence.Create(payment.Id, upload.PublicId, command.EvidenceFileName, upload.Format ?? string.Empty, upload.Bytes, userId, now));
+            // El cobro también entra a Caja o Banco, igual que cuando se registra desde el pedido.
+            var paidOrderNumbers = string.Join(", ", requested.Select(x => "#" + accountRows.First(row => row.OrderId == x.OrderId).OrderNumber));
+            db.CashMovements.Add(CashMovement.Create(method == PaymentMethod.Qr ? CashAccount.Bank : CashAccount.Cash, CashDirection.Income, CashSource.CustomerPayment,
+                command.PaymentDateUtc, $"Pago de cliente · pedidos {paidOrderNumbers}", command.Amount, upload.PublicId, command.EvidenceFileName, upload.Format ?? string.Empty, upload.Bytes,
+                userId, now, paymentId: payment.Id, category: "Cobro pedido"));
             if (command.CollectedByCurrentUser) db.SettlementObligations.Add(SettlementObligation.Create(payment.Id, userId, payment.Amount, now));
             db.IdempotencyRecords.Add(new IdempotencyRecord { Id = Guid.NewGuid(), Operation = "RegisterPayerPayment", Key = command.IdempotencyKey, ResponseJson = payment.Id.ToString(), CreatedAtUtc = now, ExpiresAtUtc = now.AddDays(30) });
             db.AuditEntries.Add(new AuditEntry { Id = Guid.NewGuid(), UserId = userId, Action = "PayerPaymentRegistered", EntityType = nameof(Payment), EntityId = payment.Id.ToString(), NewValuesJson = JsonSerializer.Serialize(new { command.ResponsiblePartyId, payment.Amount, Method = payment.Method.ToString(), Applications = requested }), Reason = command.Notes, OccurredAtUtc = now });

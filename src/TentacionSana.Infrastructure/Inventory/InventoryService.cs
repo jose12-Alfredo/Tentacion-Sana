@@ -370,6 +370,10 @@ public sealed class InventoryService(ApplicationDbContext db, TimeProvider clock
     {
         if (command.Quantity < 1) return Fail("La cantidad debe ser mayor que cero.");
         if (!Enum.TryParse<InventoryMovementKind>(command.Kind, true, out var kind) || kind is InventoryMovementKind.Production or InventoryMovementKind.PositiveAdjustment) return Fail("Tipo de salida inválido.");
+        // La base reintenta sola las fallas de red: la transacción debe ir dentro de esa estrategia.
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+        db.ChangeTracker.Clear();
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var balance = await Balance(command.ProductId, ct);
         if (balance.PhysicalQuantity < command.Quantity) return Fail("Stock físico insuficiente.");
@@ -383,15 +387,20 @@ public sealed class InventoryService(ApplicationDbContext db, TimeProvider clock
         foreach (var allocation in allocations) db.InventoryMovementAllocations.Add(InventoryMovementAllocation.Create(movement.Id, allocation.Batch.Id, allocation.Quantity, allocation.Batch.EstimatedUnitCost));
         await FreeReservedStockAsync(command.ProductId, command.Quantity, balance, ct);
         balance.Remove(command.Quantity); Audit("InventoryOutput", movement.Id, userId, now); await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct); return Ok(movement.Id);
+        });
     }
 
     public async Task<InventoryResult> RegisterCountAsync(CountCommand command, Guid userId, CancellationToken ct = default)
     {
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+        db.ChangeTracker.Clear();
         await using var transaction = await db.Database.BeginTransactionAsync(ct); var balance = await Balance(command.ProductId, ct);
         var count = StockCount.Create(command.ProductId, balance.PhysicalQuantity, command.CountedQuantity, command.Reason, userId, clock.GetUtcNow());
         if (count.Difference < 0) await FreeReservedStockAsync(command.ProductId, -count.Difference, balance, ct);
         balance.Adjust(count.Difference); db.StockCounts.Add(count); db.InventoryMovements.Add(InventoryMovement.Create(command.ProductId, null, count.Difference >= 0 ? InventoryMovementKind.PositiveAdjustment : InventoryMovementKind.NegativeAdjustment, count.Difference, 0, command.Reason, userId, clock.GetUtcNow()));
         await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct); return Ok(count.Id);
+        });
     }
 
     public async Task<SupplyInventoryDashboard> GetSupplyDashboardAsync(CancellationToken ct = default)
@@ -453,12 +462,7 @@ public sealed class InventoryService(ApplicationDbContext db, TimeProvider clock
         }).OrderByDescending(x => x.Shortage > 0).ThenByDescending(x => x.Shortage).ThenBy(x => x.Supply).ToList();
 
         var userNames = await db.Users.AsNoTracking().ToDictionaryAsync(x => x.Id, x => x.DisplayName, ct);
-        var recentPurchases = allPurchases.Take(20).Where(x => supplyMap.ContainsKey(x.SupplyId)).Select(x =>
-        {
-            var supply = supplyMap[x.SupplyId];
-            return new SupplyPurchaseItem(x.Id, supply.Name, x.PurchasedAtUtc, x.PackageQuantity, x.PurchasePresentation,
-                x.TotalBaseQuantity, UnitText(supply.BaseUnit), x.UnitPrice, x.TotalPrice, userNames.GetValueOrDefault(x.RegisteredByUserId) ?? "—");
-        }).ToList();
+        var recentPurchases = await RecentPurchaseReceiptsAsync(allPurchases, supplyMap, userNames, ct);
         var movementRows = await db.SupplyMovements.AsNoTracking().OrderByDescending(x => x.OccurredAtUtc).Take(30).ToListAsync(ct);
         var movements = movementRows.Where(x => supplyMap.ContainsKey(x.SupplyId)).Select(x =>
         {
@@ -559,58 +563,107 @@ public sealed class InventoryService(ApplicationDbContext db, TimeProvider clock
         catch (DbUpdateException) { return Fail("No se pudo actualizar el insumo. Verifica los datos e intenta nuevamente."); }
     }
 
+    private async Task<List<SupplyPurchaseReceiptItem>> RecentPurchaseReceiptsAsync(List<SupplyPurchase> allPurchases, Dictionary<Guid, Supply> supplyMap, Dictionary<Guid, string> userNames, CancellationToken ct)
+    {
+        var receiptIds = allPurchases.Select(x => x.ReceiptId).Distinct().Take(12).ToList();
+        var receipts = await db.SupplyPurchaseReceipts.AsNoTracking().Where(x => receiptIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, ct);
+        var accounts = await db.CashMovements.AsNoTracking().Where(x => x.SupplyPurchaseReceiptId != null && receiptIds.Contains(x.SupplyPurchaseReceiptId.Value))
+            .ToDictionaryAsync(x => x.SupplyPurchaseReceiptId!.Value, x => x.Account, ct);
+        var renditions = await db.CashPayables.AsNoTracking().Where(x => receiptIds.Contains(x.SupplyPurchaseReceiptId)).Select(x => x.SupplyPurchaseReceiptId).ToListAsync(ct);
+        return receiptIds.Where(receipts.ContainsKey).Select(id =>
+        {
+            var receipt = receipts[id];
+            var lines = allPurchases.Where(x => x.ReceiptId == id && supplyMap.ContainsKey(x.SupplyId)).Select(x =>
+            {
+                var supply = supplyMap[x.SupplyId];
+                return new SupplyPurchaseItem(x.Id, supply.Name, x.PurchasedAtUtc, x.PackageQuantity, x.PurchasePresentation,
+                    x.TotalBaseQuantity, UnitText(supply.BaseUnit), x.UnitPrice, x.TotalPrice, userNames.GetValueOrDefault(x.RegisteredByUserId) ?? "—");
+            }).ToList();
+            var payment = renditions.Contains(id) ? "Rendición" : accounts.TryGetValue(id, out var account) ? (account == CashAccount.Bank ? "Banco / QR" : "Efectivo") : "Sin pago";
+            return new SupplyPurchaseReceiptItem(id, receipt.PurchasedAtUtc, receipt.SupplierName, payment, lines.Sum(x => x.TotalPrice),
+                userNames.GetValueOrDefault(receipt.RegisteredByUserId) ?? "—", lines);
+        }).Where(x => x.Lines.Count > 0).ToList();
+    }
+
     public async Task<InventoryResult> RegisterPurchaseAsync(PurchaseCommand command, Guid userId, CancellationToken ct = default)
     {
-        if (!Enum.TryParse<MeasurementUnit>(command.BaseUnit, true, out var purchaseUnit)) return Fail("Selecciona una unidad de medida válida.");
+        if (command.Lines is null || command.Lines.Count == 0) return Fail("Agrega al menos un insumo a la compra.");
+        if (command.Lines.Count > SupplyPurchaseReceipt.MaxLines) return Fail($"Una compra puede tener hasta {SupplyPurchaseReceipt.MaxLines} insumos.");
         if (command.PaymentMethod is not ("Qr" or "Cash" or "Rendition")) return Fail("Selecciona QR, efectivo o rendición como forma de pago.");
-        if (command.EvidenceContent is null || string.IsNullOrWhiteSpace(command.EvidenceFileName) || command.EvidenceLength<=0) return Fail("La foto del comprobante de compra es obligatoria.");
-        var allowedTypes=new[]{"image/jpeg","image/png","image/webp"};
-        if(string.IsNullOrWhiteSpace(command.EvidenceContentType)||!allowedTypes.Contains(command.EvidenceContentType.ToLowerInvariant())||command.EvidenceLength>10*1024*1024)return Fail("El comprobante debe ser JPG, PNG o WebP de hasta 10 MB.");
-        var settings=cloudinaryOptions.Value;var cloudinary=new Cloudinary(new Account(settings.CloudName,settings.ApiKey,settings.ApiSecret)){Api={Secure=true}};
-        var upload=await cloudinary.UploadAsync(new ImageUploadParams{File=new FileDescription(Path.GetFileName(command.EvidenceFileName),command.EvidenceContent),Folder="tentacion-sana/arqueo/compras",Type="authenticated",UniqueFilename=true,Overwrite=false,UseFilename=true},ct);
-        if(upload.Error is not null||string.IsNullOrWhiteSpace(upload.PublicId))return Fail(upload.Error?.Message??"No se pudo guardar el comprobante de compra.");
+        if (command.EvidenceContent is null || string.IsNullOrWhiteSpace(command.EvidenceFileName) || command.EvidenceLength <= 0) return Fail("La foto del comprobante de compra es obligatoria.");
+        var allowedTypes = new[] { "image/jpeg", "image/png", "image/webp" };
+        if (string.IsNullOrWhiteSpace(command.EvidenceContentType) || !allowedTypes.Contains(command.EvidenceContentType.ToLowerInvariant()) || command.EvidenceLength > 10 * 1024 * 1024)
+            return Fail("El comprobante debe ser JPG, PNG o WebP de hasta 10 MB.");
+
+        var supplyIds = command.Lines.Select(x => x.SupplyId).Distinct().ToList();
+        var supplies = await db.Supplies.Where(x => supplyIds.Contains(x.Id) && x.IsActive).ToDictionaryAsync(x => x.Id, ct);
+        var missing = command.Lines.Select((line, index) => (line, index)).FirstOrDefault(x => !supplies.ContainsKey(x.line.SupplyId));
+        if (missing.line is not null) return Fail($"El insumo de la línea {missing.index + 1} no existe o está inactivo.");
+
+        var now = clock.GetUtcNow();
+        SupplyPurchaseReceipt receipt;
+        List<SupplyPurchase> lines;
+        string? person = null;
         try
         {
-            var state = await (from inventorySupply in db.Supplies
-                               join existingBalance in db.SupplyBalances on inventorySupply.Id equals existingBalance.SupplyId into balances
-                               from existingBalance in balances.DefaultIfEmpty()
-                               where inventorySupply.Id == command.SupplyId && inventorySupply.IsActive
-                               select new { Supply = inventorySupply, Balance = existingBalance }).SingleOrDefaultAsync(ct);
-            if (state is null) return Fail("El insumo no existe o está inactivo.");
-            var supply = state.Supply;
-            var balance = state.Balance;
-            if (balance is null)
+            // Se valida todo antes de subir la foto para no dejar comprobantes huérfanos en Cloudinary.
+            receipt = SupplyPurchaseReceipt.Create(command.PurchasedAtUtc, command.SupplierName, userId, now);
+            lines = command.Lines.Select((line, index) =>
             {
-                balance = TentacionSana.Domain.Inventory.SupplyBalance.Create(supply.Id);
-                db.SupplyBalances.Add(balance);
-            }
-            var now = clock.GetUtcNow();
-            if (supply.BaseUnit != purchaseUnit)
-            {
-                var hasUsage = await db.SupplyMovements.Where(x => x.SupplyId == supply.Id).Select(x => x.SupplyId)
-                    .Concat(db.RecipeIngredients.Where(x => x.SupplyId == supply.Id).Select(x => x.SupplyId)).AnyAsync(ct);
-                var hasHistory = balance.Quantity != 0 || hasUsage;
-                if (hasHistory) return Fail($"{supply.Name} ya tiene saldo, movimientos o recetas en {UnitText(supply.BaseUnit)}. Corrige el inventario antes de cambiarlo a {UnitText(purchaseUnit)}.");
-                supply.CorrectBaseUnit(purchaseUnit, now);
-            }
-            var purchase = TentacionSana.Domain.Inventory.SupplyPurchase.Create(supply.Id, command.PurchasedAtUtc, command.PurchasePresentation, command.PackageQuantity, command.UnitPrice, command.BaseQuantityPerPackage, userId);
-            balance.Add(purchase.TotalBaseQuantity, purchase.UnitPrice / purchase.BaseQuantityPerPackage);
-            db.SupplyPurchases.Add(purchase);
-            db.SupplyMovements.Add(SupplyMovement.Create(supply.Id, null, purchase.Id, SupplyMovementKind.Purchase, purchase.TotalBaseQuantity,
-                purchase.UnitPrice / purchase.BaseQuantityPerPackage, $"Compra de {purchase.PackageQuantity:0.####} {purchase.PurchasePresentation}", userId, now));
-            if(command.PaymentMethod=="Rendition")
-            {
-                var person = await db.Users.Where(x=>x.Id==userId).Select(x=>x.DisplayName).SingleOrDefaultAsync(ct);
-                if (string.IsNullOrWhiteSpace(person)) return Fail("No se encontró el usuario que registró la compra.");
-                db.CashPayables.Add(CashPayable.Create(purchase.Id,person,purchase.TotalPrice,upload.PublicId,command.EvidenceFileName,upload.Format??"",upload.Bytes,userId,now));
-            }
-            else db.CashMovements.Add(CashMovement.Create(command.PaymentMethod=="Qr"?CashAccount.Bank:CashAccount.Cash,CashDirection.Expense,CashSource.InventoryPurchase,command.PurchasedAtUtc,$"Compra de {supply.Name}: {purchase.PackageQuantity:0.####} {purchase.PurchasePresentation}",purchase.TotalPrice,upload.PublicId,command.EvidenceFileName,upload.Format??"",upload.Bytes,userId,now,supplyPurchaseId:purchase.Id,category:"Ingredientes"));
-            db.AuditEntries.Add(new AuditEntry { Id = Guid.NewGuid(), Action = "SupplyPurchaseRegistered", EntityType = "SupplyPurchase", EntityId = purchase.Id.ToString(), UserId = userId, OccurredAtUtc = now, NewValuesJson = JsonSerializer.Serialize(new{command.SupplyId,command.PurchasedAtUtc,command.PurchasePresentation,command.PackageQuantity,command.UnitPrice,command.PaymentMethod}) });
-            await db.SaveChangesAsync(ct); return Ok(purchase.Id);
+                try { return SupplyPurchase.Create(receipt, line.SupplyId, line.PurchasePresentation, line.PackageQuantity, line.UnitPrice, line.BaseQuantityPerPackage); }
+                catch (ArgumentException ex) { throw new ArgumentException($"Línea {index + 1} ({supplies[line.SupplyId].Name}): {ex.Message}", ex); }
+            }).ToList();
         }
         catch (ArgumentException ex) { return Fail(ex.Message); }
-        catch (DbUpdateConcurrencyException) { return Fail("El saldo cambió mientras se registraba la compra. Intenta nuevamente."); }
-        catch (DbUpdateException) { return Fail("La compra no pudo guardarse. Verifica los datos e intenta nuevamente."); }
+        var total = lines.Sum(x => x.TotalPrice);
+        if (total <= 0) return Fail("El total de la compra debe ser mayor que cero.");
+        if (command.PaymentMethod == "Rendition")
+        {
+            person = await db.Users.Where(x => x.Id == userId).Select(x => x.DisplayName).SingleOrDefaultAsync(ct);
+            if (string.IsNullOrWhiteSpace(person)) return Fail("No se encontró el usuario que registró la compra.");
+        }
+
+        var settings = cloudinaryOptions.Value;
+        var cloudinary = new Cloudinary(new Account(settings.CloudName, settings.ApiKey, settings.ApiSecret)) { Api = { Secure = true } };
+        var upload = await cloudinary.UploadAsync(new ImageUploadParams { File = new FileDescription(Path.GetFileName(command.EvidenceFileName), command.EvidenceContent), Folder = "tentacion-sana/arqueo/compras", Type = "authenticated", UniqueFilename = true, Overwrite = false, UseFilename = true }, ct);
+        if (upload.Error is not null || string.IsNullOrWhiteSpace(upload.PublicId)) return Fail(upload.Error?.Message ?? "No se pudo guardar el comprobante de compra.");
+
+        try
+        {
+            var balances = await db.SupplyBalances.Where(x => supplyIds.Contains(x.SupplyId)).ToDictionaryAsync(x => x.SupplyId, ct);
+            db.SupplyPurchaseReceipts.Add(receipt);
+            foreach (var purchase in lines)
+            {
+                if (!balances.TryGetValue(purchase.SupplyId, out var balance))
+                {
+                    balance = TentacionSana.Domain.Inventory.SupplyBalance.Create(purchase.SupplyId);
+                    balances[purchase.SupplyId] = balance;
+                    db.SupplyBalances.Add(balance);
+                }
+                var baseUnitCost = purchase.UnitPrice / purchase.BaseQuantityPerPackage;
+                balance.Add(purchase.TotalBaseQuantity, baseUnitCost);
+                db.SupplyPurchases.Add(purchase);
+                db.SupplyMovements.Add(SupplyMovement.Create(purchase.SupplyId, null, purchase.Id, SupplyMovementKind.Purchase, purchase.TotalBaseQuantity,
+                    baseUnitCost, $"Compra de {purchase.PackageQuantity:0.####} {purchase.PurchasePresentation}", userId, now));
+            }
+            var detail = SupplyPurchaseReceipt.Describe(lines.Select(x => (supplies[x.SupplyId].Name, x.PackageQuantity, x.PurchasePresentation)).ToList(), receipt.SupplierName);
+            if (command.PaymentMethod == "Rendition")
+                db.CashPayables.Add(CashPayable.Create(receipt.Id, person!, total, upload.PublicId, command.EvidenceFileName, upload.Format ?? "", upload.Bytes, userId, now));
+            else
+                db.CashMovements.Add(CashMovement.Create(command.PaymentMethod == "Qr" ? CashAccount.Bank : CashAccount.Cash, CashDirection.Expense, CashSource.InventoryPurchase,
+                    receipt.PurchasedAtUtc, detail, total, upload.PublicId, command.EvidenceFileName, upload.Format ?? "", upload.Bytes, userId, now,
+                    supplyPurchaseReceiptId: receipt.Id, category: "Ingredientes"));
+            db.AuditEntries.Add(new AuditEntry
+            {
+                Id = Guid.NewGuid(), Action = "SupplyPurchaseRegistered", EntityType = "SupplyPurchaseReceipt", EntityId = receipt.Id.ToString(), UserId = userId, OccurredAtUtc = now,
+                NewValuesJson = JsonSerializer.Serialize(new { command.PurchasedAtUtc, receipt.SupplierName, command.PaymentMethod, Total = total, Lines = command.Lines.Select(x => new { x.SupplyId, x.PurchasePresentation, x.BaseQuantityPerPackage, x.PackageQuantity, x.UnitPrice }) })
+            });
+            await db.SaveChangesAsync(ct);
+            return Ok(receipt.Id);
+        }
+        catch (ArgumentException ex) { db.ChangeTracker.Clear(); return Fail(ex.Message); }
+        catch (DbUpdateConcurrencyException) { db.ChangeTracker.Clear(); return Fail("El saldo cambió mientras se registraba la compra. Intenta nuevamente."); }
+        catch (DbUpdateException) { db.ChangeTracker.Clear(); return Fail("La compra no pudo guardarse. Verifica los datos e intenta nuevamente."); }
     }
 
     public async Task<InventoryResult> UpdatePurchaseAsync(UpdatePurchaseCommand command, Guid userId, CancellationToken ct = default)
@@ -629,8 +682,10 @@ public sealed class InventoryService(ApplicationDbContext db, TimeProvider clock
                 var balance = await SupplyBalance(purchase.SupplyId, ct);
                 var movement = await db.SupplyMovements.SingleOrDefaultAsync(x => x.PurchaseId == purchase.Id && x.Kind == SupplyMovementKind.Purchase, ct);
                 if (movement is null) return Fail("La compra no tiene un movimiento de inventario válido y no puede corregirse automáticamente.");
-                var cashMovement = await db.CashMovements.SingleOrDefaultAsync(x => x.SupplyPurchaseId == purchase.Id, ct);
-                var payable = await db.CashPayables.SingleOrDefaultAsync(x => x.SupplyPurchaseId == purchase.Id, ct);
+                var receipt = await db.SupplyPurchaseReceipts.SingleAsync(x => x.Id == purchase.ReceiptId, ct);
+                var receiptLines = await db.SupplyPurchases.Where(x => x.ReceiptId == receipt.Id).ToListAsync(ct);
+                var cashMovement = await db.CashMovements.SingleOrDefaultAsync(x => x.SupplyPurchaseReceiptId == receipt.Id, ct);
+                var payable = await db.CashPayables.SingleOrDefaultAsync(x => x.SupplyPurchaseReceiptId == receipt.Id, ct);
                 if ((cashMovement is null) == (payable is null)) return Fail("La compra no tiene un origen de pago único y no puede corregirse automáticamente.");
 
                 var previous = new { purchase.PurchasedAtUtc, purchase.PurchasePresentation, purchase.BaseQuantityPerPackage, purchase.PackageQuantity, purchase.UnitPrice, purchase.TotalBaseQuantity, purchase.TotalPrice };
@@ -644,11 +699,19 @@ public sealed class InventoryService(ApplicationDbContext db, TimeProvider clock
                 movement.CorrectPurchase(purchase.TotalBaseQuantity, purchase.UnitPrice / purchase.BaseQuantityPerPackage,
                     $"Compra corregida: {purchase.PackageQuantity:0.####} {purchase.PurchasePresentation}");
                 await RecalculateSupplyAverageAsync(purchase.SupplyId, balance, movement, ct);
+                // La fecha pertenece al comprobante: si cambia, cambia en todas las líneas de la misma compra.
+                receipt.ChangeDate(purchase.PurchasedAtUtc);
+                foreach (var line in receiptLines) line.ChangeDate(receipt.PurchasedAtUtc);
+                var receiptTotal = receiptLines.Sum(x => x.TotalPrice);
                 if (cashMovement is not null)
-                    cashMovement.CorrectInventoryPurchase(purchase.PurchasedAtUtc,
-                        $"Compra de {supply.Name}: {purchase.PackageQuantity:0.####} {purchase.PurchasePresentation}", purchase.TotalPrice);
+                {
+                    var lineSupplyIds = receiptLines.Select(x => x.SupplyId).Distinct().ToList();
+                    var names = await db.Supplies.Where(x => lineSupplyIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, ct);
+                    var detail = SupplyPurchaseReceipt.Describe(receiptLines.Select(x => (names.GetValueOrDefault(x.SupplyId) ?? "Insumo", x.PackageQuantity, x.PurchasePresentation)).ToList(), receipt.SupplierName);
+                    cashMovement.CorrectInventoryPurchase(receipt.PurchasedAtUtc, detail, receiptTotal);
+                }
                 else
-                    payable!.CorrectPurchaseAmount(purchase.TotalPrice);
+                    payable!.CorrectPurchaseAmount(receiptTotal);
 
                 db.AuditEntries.Add(new AuditEntry
                 {

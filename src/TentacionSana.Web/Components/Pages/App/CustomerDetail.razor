@@ -1,9 +1,8 @@
 @page "/app/clientes/{CustomerId:guid}"
 @layout AdminLayout
-@rendermode InteractiveServer
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@inherits ScopedComponentBase
 @attribute [Authorize(Policy = AppPolicies.ManageSales)]
-@inject ICustomerManagementService Service
-@inject IDeliveryPointImageService ImageService
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject NavigationManager Navigation
 
@@ -14,12 +13,12 @@ else
  <nav class="breadcrumbs"><a href="/app/clientes">Clientes</a><span>›</span><strong>@_customer.Name</strong></nav>
  <header class="customer-hero">
   <div class="identity"><div class="monogram">@Initials(_customer.Name)</div><div><div class="title-line"><h1>@_customer.Name</h1><span class="active-pill">@(_customer.IsActive ? "● Activo" : "Inactivo")</span></div><p>@KindText(_customer.Kind) · @CategoryText(_customer.Category)</p><div class="quick-data">@if(!string.IsNullOrWhiteSpace(_customer.Phone)){<a href="@WhatsApp(_customer.Phone)" target="_blank">◉ @_customer.Phone</a>}@if(!string.IsNullOrWhiteSpace(_customer.Email)){<a href="mailto:@_customer.Email">✉ @_customer.Email</a>}</div></div></div>
-  <div class="customer-actions"><button class="secondary" @onclick="OpenCustomerEditor">Editar cliente</button><AuthorizeView Policy="@AppPolicies.Administration"><Authorized><button class="delete-customer" @onclick="()=>_showDelete=true">Eliminar cliente</button></Authorized></AuthorizeView></div>
+  <div class="customer-actions">@if(_customer.IsActive){<a class="new-order-link" href="@($"/app/pedidos/nuevo?cliente={_customer.Id}")">+ Nuevo pedido</a>}<button class="secondary" @onclick="OpenCustomerEditor">Editar cliente</button><AuthorizeView Policy="@AppPolicies.Administration"><Authorized><button class="delete-customer" @onclick="()=>_showDelete=true">Eliminar cliente</button></Authorized></AuthorizeView></div>
   <div class="stats"><article><strong>@_customer.DeliveryPoints.Count</strong><span>Puntos</span></article><article><strong>@_customer.DeliveryPoints.Count(x=>x.Kind=="Branch")</strong><span>Sucursales</span></article><article><strong>@_customer.DeliveryPoints.Count(x=>x.Kind=="Franchise")</strong><span>Franquicias</span></article><article><strong>@_customer.Contacts.Count</strong><span>Contactos</span></article><article><strong>@_customer.PaymentResponsibles.Count</strong><span>Responsables de pago</span></article></div>
  </header>
 
  @if (_errors.Count > 0){<div class="error-summary" role="alert">@foreach(var error in _errors){<p>@error</p>}</div>}
- @if (!string.IsNullOrWhiteSpace(_message)){<div class="success-message" role="status">@_message</div>}
+ @if (!string.IsNullOrWhiteSpace(_message)){<div class="success-message" role="status" data-toast="success">@_message</div>}
 
  <nav class="tabs" aria-label="Secciones de cliente">
   <button class="@TabClass("summary")" @onclick='@(() => _tab = "summary")'>Resumen</button>
@@ -86,7 +85,7 @@ else
  private static readonly (string Value,string Text)[] PointKinds=[("Home","Domicilio"),("MainLocation","Local principal"),("Branch","Sucursal"),("Franchise","Franquicia"),("PointOfSale","Punto de venta"),("Warehouse","Depósito"),("Other","Otro")];
  private static readonly (string Value,string Text)[] Categories=[("Individual","Particular"),("Gym","Gimnasio"),("HealthStore","Tienda saludable"),("Minimarket","Minimarket"),("Reseller","Revendedor"),("Distributor","Distribuidor"),("Other","Otro")];
  protected override Task OnParametersSetAsync()=>Load();
- private async Task Load(){_customer=await Service.GetCustomerAsync(CustomerId);_pointImages.Clear();if(_customer is null)return;foreach(var point in _customer.DeliveryPoints.Where(x=>x.HasImage)){var url=await ImageService.GetUrlAsync(point.Id);if(!string.IsNullOrWhiteSpace(url))_pointImages[point.Id]=url;}}
+ private async Task Load(){_customer=await Service.GetCustomerAsync(CustomerId);_pointImages.Clear();if(_customer is null)return;var ids=_customer.DeliveryPoints.Where(x=>x.HasImage).Select(x=>x.Id).ToList();if(ids.Count==0)return;foreach(var (id,url) in await ImageService.GetUrlsAsync(ids))if(!string.IsNullOrWhiteSpace(url))_pointImages[id]=url;}
  private void OpenNewPoint(){_point=new(){Kind=_customer?.Kind=="Individual"?"Home":"Branch"};_editingPointId=null;_pointImageUrl=null;_showPoint=true;}
  private void PointKindChanged() { _point.PayerId = null; }
  private async Task OpenPoint(DeliveryPointDetail p){_editingPointId=p.Id;_point=new(){Kind=p.Kind,Label=p.Label,Address=p.Address,Reference=p.Reference,Location=p.Location,Notes=p.Notes,ContactId=p.ContactId,PayerId=p.PaymentResponsiblePartyId,IsActive=p.IsActive};_pointImageUrl=p.HasImage?await ImageService.GetUrlAsync(p.Id):null;_showPoint=true;}
@@ -97,7 +96,7 @@ else
  private void OpenCustomerEditor(){_edit=new(){Kind=_customer!.Kind,Category=_customer.Category,Name=_customer.Name,Phone=_customer.Phone,Email=_customer.Email,Notes=_customer.Notes,IsActive=_customer.IsActive};_showCustomer=true;}
  private async Task SaveCustomer(){var r=await Service.UpdateCustomerAsync(CustomerId,new(_edit.Kind,_edit.Category,_edit.Name,_edit.Phone,_edit.Email,_edit.Notes,_edit.IsActive,await UserId()));await Result(r,"Cliente actualizado.");if(r.Succeeded)_showCustomer=false;}
  private async Task DeleteCustomer(){if(_saving)return;_saving=true;try{var r=await Service.DeleteCustomerAsync(CustomerId,await UserId());if(r.Succeeded){Navigation.NavigateTo("/app/clientes");return;}_errors.Clear();_errors.AddRange(r.Errors);_showDelete=false;}finally{_saving=false;}}
- private async Task UploadPointImage(InputFileChangeEventArgs e){if(_editingPointId is null)return;try{await using var stream=e.File.OpenReadStream(10*1024*1024);var r=await ImageService.UploadAsync(CustomerId,_editingPointId.Value,stream,e.File.Name,e.File.ContentType,e.File.Size,await UserId());await Result(r,"Imagen guardada.");if(r.Succeeded)_pointImageUrl=await ImageService.GetUrlAsync(_editingPointId.Value);}catch(IOException){_errors.Clear();_errors.Add("No se pudo leer la imagen o supera 10 MB.");}}
+ private async Task UploadPointImage(InputFileChangeEventArgs e){if(_editingPointId is null)return;try{var photo=await EvidencePhoto.ShrinkAsync(e.File);await using var stream=photo.OpenReadStream(10*1024*1024);var r=await ImageService.UploadAsync(CustomerId,_editingPointId.Value,stream,photo.Name,photo.ContentType,photo.Size,await UserId());await Result(r,"Imagen guardada.");if(r.Succeeded)_pointImageUrl=await ImageService.GetUrlAsync(_editingPointId.Value);}catch(IOException){_errors.Clear();_errors.Add("No se pudo leer la imagen o supera 10 MB.");}}
  private async Task Result(CustomerOperationResult r,string success){_errors.Clear();_message=r.Succeeded?success:null;if(!r.Succeeded)_errors.AddRange(r.Errors);await Load();}
  private CustomerContactView? Contact(Guid? id){var c=_customer?.Contacts.FirstOrDefault(x=>x.Id==id);return c is null?null:new(c.Name,c.Phone);}
  private PaymentResponsibleDetail? Payer(Guid? id)=>_customer?.PaymentResponsibles.FirstOrDefault(x=>x.Id==id);
@@ -117,4 +116,10 @@ else
  private sealed class ContactForm{public string Name{get;set;}="";public string Phone{get;set;}="";public string? Email{get;set;}public string? Role{get;set;}public Guid? PointId{get;set;}public bool Orders{get;set;}public bool Reception{get;set;}public bool Payment{get;set;}public bool Admin{get;set;}public bool Accounting{get;set;}public bool Owner{get;set;}}
  private sealed class PayerForm{public string Kind{get;set;}="Customer";public string? Label{get;set;}public Guid? ContactId{get;set;}public string? Name{get;set;}public string? Phone{get;set;}public string? Email{get;set;}}
  private sealed class CustomerForm{public string Kind{get;set;}="Individual";public string Category{get;set;}="Individual";public string Name{get;set;}="";public string? Phone{get;set;}public string? Email{get;set;}public string? Notes{get;set;}public bool IsActive{get;set;}=true;}
+}
+
+@code {
+    // Servicios de datos en el alcance propio de la página (ver ScopedComponentBase).
+    private ICustomerManagementService Service => Scoped<ICustomerManagementService>();
+    private IDeliveryPointImageService ImageService => Scoped<IDeliveryPointImageService>();
 }
