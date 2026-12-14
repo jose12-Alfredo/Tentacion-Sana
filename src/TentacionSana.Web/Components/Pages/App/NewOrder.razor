@@ -13,7 +13,7 @@
 <header class="composer-heading">
     <small>Nueva venta</small>
     <h1>Nuevo pedido</h1>
-    <p>Elige el cliente, marca los productos y confirma. Todo se guarda de una vez.</p>
+    <p>Busca un cliente para comenzar. Después elige la dirección, los productos y la entrega.</p>
 </header>
 
 @if (_customers is null)
@@ -61,12 +61,13 @@ else
             else
             {
                 <label class="search-field"><span aria-hidden="true">⌕</span><input @bind="_search" @bind:event="oninput" placeholder="Escribe el nombre o teléfono del cliente…" aria-label="Buscar cliente" autocomplete="off" /></label>
-                @if (Matches.Count > 0)
+                @if (!string.IsNullOrWhiteSpace(_search) && Matches.Count > 0)
                 {
-                    <ul class="customer-matches">
+                    <p class="match-count" id="customer-match-count">@Matches.Count @(Matches.Count == 1 ? "cliente encontrado" : "clientes encontrados") · Desplázate para verlos todos</p>
+                    <ul class="customer-matches" aria-label="Clientes encontrados" aria-describedby="customer-match-count" tabindex="0">
                         @foreach (var match in Matches)
                         {
-                            <li><button type="button" @onclick="() => SelectCustomerAsync(match.Id)"><span class="monogram" aria-hidden="true">@Initials(match.Name)</span><span><strong>@match.Name</strong><small>@PointsText(match)</small></span></button></li>
+                            <li @key="match.Id"><button type="button" @onclick="() => SelectCustomerAsync(match.Id)"><span class="monogram" aria-hidden="true">@Initials(match.Name)</span><span><strong>@match.Name</strong><small>@PointsText(match)</small></span></button></li>
                         }
                     </ul>
                 }
@@ -78,24 +79,25 @@ else
                 {
                     <p class="hint">Todavía no hay clientes. Crea el primero aquí mismo.</p>
                 }
+                else
+                {
+                    <p class="hint">Escribe un nombre o teléfono para encontrar al cliente.</p>
+                }
                 <button type="button" class="add-button" @onclick="StartNewCustomer">+ Cliente nuevo@(string.IsNullOrWhiteSpace(_search) ? "" : $": {_search.Trim()}")</button>
             }
         </section>
 
-        <section class="step-card @(SelectedCustomer is null ? "locked" : null)" aria-labelledby="step-point">
+        @if (SelectedCustomer is { } owner && !_creatingCustomer)
+        {
+        <section class="step-card" aria-labelledby="step-point">
             <header><span class="step-number">2</span><h2 id="step-point">¿Dónde se entrega?</h2></header>
-            @if (SelectedCustomer is not { } owner || _creatingCustomer)
-            {
-                <p class="hint">Primero elige el cliente.</p>
-            }
-            else
-            {
                 @if (owner.DeliveryPoints.Count > 0)
                 {
+                    @if (owner.DeliveryPoints.Count > 1 && _pointId is null && !_continueWithoutPoint) { <p class="hint">Elige una dirección o continúa sin ella.</p> }
                     <div class="point-options" role="radiogroup" aria-label="Dirección de entrega">
                         @foreach (var point in owner.DeliveryPoints)
                         {
-                            <button type="button" role="radio" aria-checked="@(point.Id == _pointId)" class="point-option @(point.Id == _pointId ? "active" : null)" @onclick="() => _pointId = point.Id">
+                            <button type="button" role="radio" aria-checked="@(point.Id == _pointId)" class="point-option @(point.Id == _pointId ? "active" : null)" @onclick="() => SelectPoint(point.Id)">
                                 <strong>@point.Name</strong><small>@point.Address</small>
                                 @if (!string.IsNullOrWhiteSpace(point.Location)) { <span class="has-map">⌖ Con ubicación</span> }
                             </button>
@@ -125,9 +127,19 @@ else
                 {
                     <button type="button" class="add-button" @onclick="StartNewPoint">+ Otra dirección o sucursal</button>
                 }
-            }
+                @if (_pointId is null && !_continueWithoutPoint)
+                {
+                    <button type="button" class="skip-point" @onclick="ContinueWithoutPoint">Continuar sin dirección por ahora →</button>
+                }
+                else if (_continueWithoutPoint)
+                {
+                    <p class="hint">Este pedido no tendrá una dirección de entrega asignada. Puedes elegir o crear una arriba.</p>
+                }
         </section>
+        }
 
+        @if (SelectedPoint is not null || _continueWithoutPoint && SelectedCustomer is not null)
+        {
         <section class="step-card" aria-labelledby="step-products">
             <header><span class="step-number">3</span><h2 id="step-products">Productos</h2></header>
             @if (_products.Count == 0)
@@ -171,6 +183,8 @@ else
             </ul>
         </section>
 
+        @if (ChosenLines.Count > 0)
+        {
         <section class="step-card" aria-labelledby="step-delivery">
             <header><span class="step-number">4</span><h2 id="step-delivery">Entrega</h2></header>
             <div class="date-row">
@@ -185,6 +199,7 @@ else
                 <label class="wide">Observación <span class="optional">opcional</span><textarea rows="2" @bind="_notes" placeholder="Ej.: entregar antes de las 10:00"></textarea></label>
             </div>
         </section>
+        }
 
         <footer class="composer-footer" aria-live="polite">
             <div class="totals">
@@ -200,6 +215,7 @@ else
                 <button type="button" class="primary-action" @onclick="() => SubmitAsync(true)" disabled="@(_busy || Missing.Count > 0)">@(_busy ? "Guardando…" : "✓ Confirmar pedido")</button>
             </div>
         </footer>
+        }
     </div>
 }
 
@@ -221,7 +237,7 @@ else
     private readonly List<string> _customerErrors = [], _pointErrors = [], _errors = [];
     private string _search = "";
     private Guid? _customerId, _pointId, _draftId;
-    private bool _creatingCustomer, _creatingPoint, _busy;
+    private bool _creatingCustomer, _creatingPoint, _continueWithoutPoint, _busy;
     private NewCustomerForm _newCustomer = new();
     private NewPointForm _newPoint = new();
     private DateTime? _date;
@@ -243,10 +259,10 @@ else
         get
         {
             var all = _customers ?? [];
-            if (string.IsNullOrWhiteSpace(_search)) return all.Take(6).ToList();
+            if (string.IsNullOrWhiteSpace(_search)) return [];
             var term = Normalize(_search);
             var digits = new string(_search.Where(char.IsDigit).ToArray());
-            return all.Where(x => Normalize(x.Name).Contains(term) || (digits.Length >= 3 && (x.Phone ?? "").Contains(digits))).Take(8).ToList();
+            return all.Where(x => Normalize(x.Name).Contains(term) || (digits.Length >= 3 && (x.Phone ?? "").Contains(digits))).ToList();
         }
     }
 
@@ -312,6 +328,7 @@ else
     private void SelectCustomer(Guid id)
     {
         _customerId = id;
+        _continueWithoutPoint = false;
         var customer = SelectedCustomer!;
         _pointId = customer.DeliveryPoints.Count == 1 ? customer.DeliveryPoints[0].Id : null;
         _pointErrors.Clear();
@@ -323,7 +340,11 @@ else
         ApplyCustomerPrices();
     }
 
-    private void ClearCustomer() { _customerId = null; _pointId = null; _creatingPoint = false; _pointErrors.Clear(); _lastPrices = []; ApplyCustomerPrices(); }
+    private void ClearCustomer() { _customerId = null; _pointId = null; _creatingPoint = false; _continueWithoutPoint = false; _pointErrors.Clear(); _lastPrices = []; ApplyCustomerPrices(); }
+
+    private void SelectPoint(Guid id) { _pointId = id; _continueWithoutPoint = false; }
+
+    private void ContinueWithoutPoint() { _pointId = null; _creatingPoint = false; _continueWithoutPoint = true; _pointErrors.Clear(); }
 
     private void StartNewCustomer()
     {
@@ -398,6 +419,7 @@ else
             _customers = await OrderService.CustomerOptionsAsync();
             _pointId = result.Id;
             _creatingPoint = false;
+            _continueWithoutPoint = false;
         }
         catch { _pointErrors.Add("No se pudo guardar la dirección. Intenta nuevamente."); }
         finally { _busy = false; }
