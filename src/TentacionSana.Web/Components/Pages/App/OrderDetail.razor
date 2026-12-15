@@ -67,13 +67,26 @@ else
             }
             @if (SelectedDelivery is { } selectedDelivery)
             {
-                <ul class="delivery-quantity-list">@foreach (var line in selectedDelivery.Lines.Where(x => x.PendingQuantity > 0)) { <li><strong>@line.Product</strong><span>@line.PendingSaleQuantity venta · @line.PendingReplacementQuantity reposición · @line.PendingTastingQuantity degustación</span></li> }</ul>
+                <ul class="delivery-quantity-list">
+                    @foreach (var line in selectedDelivery.Lines.Where(x => x.PendingQuantity > 0))
+                    {
+                        <li @key="line.Id">
+                            <strong>@line.Product</strong><span>@line.PendingSaleQuantity venta · @line.PendingReplacementQuantity reposición · @line.PendingTastingQuantity degustación</span>
+                            @if (line.PendingTastingQuantity > 0)
+                            {
+                                <label>Observación de degustación (opcional, se imprime)
+                                    <input maxlength="350" value="@_deliveryTastingNotes.GetValueOrDefault(line.Id)" @oninput="e => _deliveryTastingNotes[line.Id] = e.Value?.ToString()" />
+                                </label>
+                            }
+                        </li>
+                    }
+                </ul>
                 <p><strong>@selectedDelivery.Lines.Sum(x => x.PendingQuantity) unidades por registrar</strong> · Valor de venta: Bs @DeliverySaleTotal.ToString("N2")</p>
                 <label><span class="field-label">Fecha real de entrega según boleta <span class="required">*</span></span><input type="date" @bind="_deliveryDateLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /><small>Puede ser una fecha pasada. La fecha prometida no se modifica.</small></label>
                 <div class="quick-dates" role="group" aria-label="Fecha rápida de entrega"><button type="button" class="@(_deliveryDateLocal == Today ? "active" : null)" @onclick="() => _deliveryDateLocal = Today">Hoy</button><button type="button" class="@(_deliveryDateLocal == Today.AddDays(-1) ? "active" : null)" @onclick="() => _deliveryDateLocal = Today.AddDays(-1)">Ayer</button></div>
                 <label><span class="field-label">Persona que recibió <span class="required">*</span></span><input @bind="_deliveryReceiver" @bind:event="oninput" autocomplete="name" /></label>
                 @if (!string.IsNullOrWhiteSpace(_order.Contact) && _deliveryReceiver != _order.Contact) { <button type="button" class="link-button full-balance" @onclick="() => _deliveryReceiver = _order.Contact!">Recibió @_order.Contact (contacto del pedido)</button> }
-                <label><span class="field-label">Foto de la boleta de entrega <span class="required">*</span></span><InputFile OnChange="async e => _deliveryReceiptFile = await EvidencePhoto.ShrinkAsync(e.File)" accept="image/jpeg,image/png,image/webp" capture="environment" /><small>@(selectedDelivery.Evidence.Count > 0 ? "Ya hay boleta adjunta. Puedes añadir otra foto." : "Obligatoria para confirmar. Toma la foto de la boleta firmada.")</small>@if (_deliveryReceiptFile is { } receiptFile) { <small class="chosen-file">✓ @FileLabel(receiptFile)</small> }</label>
+                <div class="photo-evidence-field"><EvidencePhotoPicker Label="Foto de la boleta de entrega *" OnChange="async e => _deliveryReceiptFile = await EvidencePhoto.ShrinkAsync(e.File)" Disabled="@_saving" /><small>@(selectedDelivery.Evidence.Count > 0 ? "Ya hay boleta adjunta. Puedes añadir otra foto." : "Obligatoria para confirmar. Toma una foto de la boleta firmada o elige una de la galería.")</small>@if (_deliveryReceiptFile is { } receiptFile) { <small class="chosen-file">✓ @FileLabel(receiptFile)</small> }</div>
                 <p class="workflow-note">¿La cantidad no coincide o la entrega fue parcial? Ajusta las cantidades antes de confirmar o registra la entrega parcial desde Mis entregas.</p>
                 @if (_deliveryDateLocal is { } deliveryDate) { <p role="status">Se registrará la entrega del <strong>@deliveryDate.ToString("dd/MM/yyyy")</strong>. La carga en el sistema quedará registrada por separado.</p> }
                 <div class="workflow-actions"><button type="button" class="workflow-secondary" @onclick="CloseDeliveryForm" disabled="@_saving">Cancelar</button><button type="button" @onclick="CompleteDeliveryAsync" disabled="@(_saving || _deliveryDateLocal is null || string.IsNullOrWhiteSpace(_deliveryReceiver))">@(_saving ? "Registrando…" : "Confirmar unidades entregadas")</button></div>
@@ -96,7 +109,7 @@ else
             @if (_paymentAmount != decimal.Round(_order.Balance, 2)) { <button type="button" class="link-button full-balance" @onclick="() => _paymentAmount = decimal.Round(_order.Balance, 2)">Cobrar el saldo completo (Bs @_order.Balance.ToString("N2"))</button> }
             <label><span class="field-label">Fecha real del pago <span class="required">*</span></span><input type="date" @bind="_paymentDate" max="@Today.ToString("yyyy-MM-dd")" /></label>
             <div class="quick-dates" role="group" aria-label="Fecha rápida del pago"><button type="button" class="@(_paymentDate == Today ? "active" : null)" @onclick="() => _paymentDate = Today">Hoy</button><button type="button" class="@(_paymentDate == Today.AddDays(-1) ? "active" : null)" @onclick="() => _paymentDate = Today.AddDays(-1)">Ayer</button></div>
-            <label><span class="field-label">@(_paymentMethod == "Cash" ? "Foto del efectivo o del recibo firmado" : "Captura del comprobante QR") <span class="required">*</span></span><InputFile OnChange="async e => _paymentEvidence = await EvidencePhoto.ShrinkAsync(e.File)" accept="image/jpeg,image/png,image/webp" capture="@(_paymentMethod == "Cash" ? "environment" : null)" /><small>@(_paymentMethod == "Cash" ? "Se abre la cámara para tomar la foto." : "Sube la captura que envió el cliente.")</small>@if (_paymentEvidence is { } paymentFile) { <small class="chosen-file">✓ @FileLabel(paymentFile)</small> }</label>
+            <div class="photo-evidence-field"><EvidencePhotoPicker Label="@((_paymentMethod == "Cash" ? "Foto del efectivo o del recibo firmado" : "Captura del comprobante QR") + " *")" OnChange="async e => _paymentEvidence = await EvidencePhoto.ShrinkAsync(e.File)" Disabled="@_savingPayment" /><small>@(_paymentMethod == "Cash" ? "Toma una foto del efectivo o del recibo, o elige una de la galería." : "Toma una foto del comprobante o elige la captura de la galería.")</small>@if (_paymentEvidence is { } paymentFile) { <small class="chosen-file">✓ @FileLabel(paymentFile)</small> }</div>
             <label>Observación<input @bind="_paymentNotes" placeholder="Opcional" /></label>
             @if (_paymentErrors.Count > 0) { <div class="action-feedback" role="alert">@foreach (var error in _paymentErrors) { <p>@error</p> }</div> }
             <div class="workflow-actions"><button type="button" class="workflow-secondary" @onclick="ClosePaymentForm" disabled="@_savingPayment">@(_order.Status == "Delivered" ? "Registrar después" : "Cancelar")</button><button type="button" @onclick="RegisterPaymentAsync" disabled="@(_savingPayment || _paymentEvidence is null || _paymentAmount <= 0)">@(_savingPayment ? "Guardando…" : $"Guardar pago de Bs {_paymentAmount:N2}")</button></div>
@@ -175,7 +188,7 @@ else
                     <div class="form-grid schedule-fields">
                         <label>Fecha prometida<input type="date" @bind="_form.PromisedLocal" /><small>Obligatoria al confirmar.</small></label>
                         <label>Costo de envío (Bs)<input type="number" min="0" step="0.01" @bind="_form.DeliveryFee" /><small>Opcional. Deja 0 si el envío es gratis.</small></label>
-                        <label>Observación general<textarea @bind="_form.Notes" placeholder="Reposición, consignación u otra indicación importante"></textarea></label>
+                        <label>Observación general (se imprime en la nota)<textarea maxlength="1500" @bind="_form.Notes" placeholder="Reposición, consignación u otra indicación importante"></textarea></label>
                     </div>
                     <div class="override-grid">
                         <details class="override-selector"><summary>Usar otro contacto</summary><label>Contacto para este pedido<select @bind="_form.ContactId"><option value="">Sin asignar</option>@foreach (var contact in SelectedCustomer?.Contacts ?? []) { <option value="@contact.Id">@contact.Name@(contact.Phone is null ? "" : $" · {contact.Phone}")</option> }</select></label></details>
@@ -281,7 +294,7 @@ else
                         <div class="form-grid">
                             <label><span class="field-label">Fecha real de entrega según boleta <span class="required">*</span></span><input type="date" @bind="_completedLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /></label>
                             <label><span class="field-label">Persona receptora <span class="required">*</span></span><input @bind="_historicalReceiver" placeholder="Nombre de quien recibió" /></label>
-                            <label><span class="field-label">Foto de la boleta <span class="required">*</span></span><InputFile OnChange="async e => _historicalEvidence = await EvidencePhoto.ShrinkAsync(e.File)" accept="image/jpeg,image/png,image/webp" /><small>Obligatoria. JPG, PNG o WebP; máximo 10 MB.</small></label>
+                            <div class="photo-evidence-field"><EvidencePhotoPicker Label="Foto de la boleta *" OnChange="async e => _historicalEvidence = await EvidencePhoto.ShrinkAsync(e.File)" Disabled="@_saving" /><small>Obligatoria. JPG, PNG o WebP; máximo 10 MB.</small>@if (_historicalEvidence is { } historicalFile) { <small class="chosen-file">✓ @FileLabel(historicalFile)</small> }</div>
                         </div>
                         <button class="historical-action" @onclick="RegisterCompletedOrderAsync" disabled="@(!CanRegisterCompletedOrder)">Registrar pedido ya realizado</button>
                     </details>
@@ -309,7 +322,7 @@ else
                     <div class="form-grid">
                         <label>Fecha prometida<input type="date" @bind="_form.PromisedLocal" /></label>
                         <label>Costo de envío (Bs)<input type="number" min="0" step="0.01" @bind="_form.DeliveryFee" /></label>
-                        <label class="wide">Observación<textarea @bind="_form.Notes"></textarea></label>
+                        <label class="wide">Observación (se imprime en la nota)<textarea maxlength="1500" @bind="_form.Notes"></textarea></label>
                         <label><span class="field-label">Motivo del cambio <span class="required">*</span></span><input @bind="_revisionReason" aria-invalid="@(_configurationErrors.Count > 0)" /></label>
                     </div>
                     @if (_configurationErrors.Count > 0) { <div class="action-feedback" role="alert">@foreach (var error in _configurationErrors) { <p>@error</p> }</div> }
@@ -532,7 +545,8 @@ else
         if (_order?.Lines.Count == 1) OpenLineEditor(_order.Lines[0].Id);
         else _chooseRevisionLine = true;
     }
-    private void CloseDeliveryForm() { _showDeliveryForm = false; _deliveries = []; _selectedDeliveryId = null; _deliveryErrors.Clear(); }
+    private readonly Dictionary<Guid, string?> _deliveryTastingNotes = [];
+    private void CloseDeliveryForm() { _showDeliveryForm = false; _deliveries = []; _selectedDeliveryId = null; _deliveryErrors.Clear(); _deliveryTastingNotes.Clear(); }
     private async Task OpenDeliveryAsync()
     {
         if (_saving || !CanRegisterDelivery) return;
@@ -568,7 +582,8 @@ else
                 _deliveries = _deliveries.Select(x => x.Id == delivery.Id ? x with { Evidence = [.. x.Evidence, new EvidenceItem(upload.Id!.Value, receipt.Name, DateTimeOffset.UtcNow)] } : x).ToList();
                 _deliveryReceiptFile = null;
             }
-            var lines = delivery.Lines.Where(x => x.PendingQuantity > 0).Select(x => new CompleteLine(x.Id, x.PendingSaleQuantity, x.PendingReplacementQuantity, x.PendingTastingQuantity)).ToList();
+            var lines = delivery.Lines.Where(x => x.PendingQuantity > 0).Select(x => new CompleteLine(x.Id, x.PendingSaleQuantity, x.PendingReplacementQuantity, x.PendingTastingQuantity,
+                x.PendingTastingQuantity > 0 ? _deliveryTastingNotes.GetValueOrDefault(x.Id) : null)).ToList();
             var result = await DeliveryService.CompleteAsync(new(delivery.Id, delivery.Version, _deliveryKey, _deliveryReceiver, lines, 0, null, null, false, DeliveryDates.ToUtc(_deliveryDateLocal.Value)), await UserId());
             if (!result.Succeeded) { _deliveryErrors.AddRange(result.Errors); return; }
             var deliveredOn = _deliveryDateLocal.Value;

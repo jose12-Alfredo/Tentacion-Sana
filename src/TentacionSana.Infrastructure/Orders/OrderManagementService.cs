@@ -392,7 +392,31 @@ public sealed class OrderManagementService(ApplicationDbContext db, TimeProvider
         if (c.DeliveryFee != order.DeliveryFee && await db.Deliveries.AnyAsync(x => x.OrderId == id && x.CompletedAtUtc != null, ct))
             return Fail("El costo de envío ya fue incluido en una entrega. No se puede modificar después de cobrarlo.");
         if(!await ValidateRelations(c,ct))return Fail("Las relaciones comerciales no pertenecen al cliente.");
-        var changes=order.ChangeHistory.Count;var dates=order.PromisedDateHistory.Count;var now=clock.GetUtcNow();try{order.ReviseConfiguration(c.CustomerId,c.DeliveryPointId,c.ContactId,c.PaymentResponsiblePartyId,c.PromisedAtUtc,c.Notes,reason,user,now);order.ReviseDeliveryFee(c.DeliveryFee,reason,user,now);foreach(var x in order.ChangeHistory.Skip(changes))db.OrderChangeHistory.Add(x);foreach(var x in order.PromisedDateHistory.Skip(dates))db.PromisedDateHistory.Add(x);var snapshot=await Snapshot(order,now,ct);order.Snapshots.Add(snapshot);db.OrderSnapshots.Add(snapshot);return await Save(order,"ConfirmedOrderConfigured",user,ct,reason);}catch(Exception ex)when(ex is ArgumentException or InvalidOperationException){return Fail(ex.Message);}
+        var changes=order.ChangeHistory.Count;var dates=order.PromisedDateHistory.Count;var now=clock.GetUtcNow();var previousPromised=order.PromisedAtUtc;try{order.ReviseConfiguration(c.CustomerId,c.DeliveryPointId,c.ContactId,c.PaymentResponsiblePartyId,c.PromisedAtUtc,c.Notes,reason,user,now);order.ReviseDeliveryFee(c.DeliveryFee,reason,user,now);if(order.PromisedAtUtc is { } promised && promised!=previousPromised)await RescheduleOpenDeliveriesAsync(order.Id,promised,reason,user,now,ct);foreach(var x in order.ChangeHistory.Skip(changes))db.OrderChangeHistory.Add(x);foreach(var x in order.PromisedDateHistory.Skip(dates))db.PromisedDateHistory.Add(x);var snapshot=await Snapshot(order,now,ct);order.Snapshots.Add(snapshot);db.OrderSnapshots.Add(snapshot);return await Save(order,"ConfirmedOrderConfigured",user,ct,reason);}catch(Exception ex)when(ex is ArgumentException or InvalidOperationException){return Fail(ex.Message);}
+    }
+
+    // La fecha de la entrega (la que ven el repartidor y la nota) se copia del pedido al asignarla.
+    // Si después cambia la fecha prometida, la entrega abierta se reprograma en el mismo guardado:
+    // conserva repartidor, líneas e historial; las entregas completadas o canceladas no se tocan.
+    private async Task RescheduleOpenDeliveriesAsync(Guid orderId, DateTimeOffset promisedAtUtc, string reason, Guid user, DateTimeOffset now, CancellationToken ct)
+    {
+        var deliveries = await db.Deliveries.Where(x => x.OrderId == orderId && x.Status != DeliveryStatus.Delivered && x.Status != DeliveryStatus.Cancelled).ToListAsync(ct);
+        if (deliveries.Count == 0) return;
+        // Misma regla que al asignar: una fecha ya pasada se programa para ahora.
+        var scheduledAt = promisedAtUtc < now ? now : promisedAtUtc;
+        var ids = deliveries.Select(x => x.Id).ToList();
+        var plannedRoutes = await db.DeliveryRoutes.Include(x => x.Stops)
+            .Where(x => x.Status == DeliveryRouteStatus.Planned && x.Stops.Any(stop => ids.Contains(stop.DeliveryId))).ToListAsync(ct);
+        foreach (var delivery in deliveries)
+        {
+            if (delivery.Reschedule(scheduledAt, reason, user, now)) db.DeliveryStatusHistory.Add(delivery.History[^1]);
+            // Una ruta preparada para otro día ya no corresponde: la entrega sale de esa ruta y queda
+            // asignada al mismo repartidor para el nuevo día. Una ruta ya iniciada no se toca.
+            var route = plannedRoutes.FirstOrDefault(x => x.Stops.Any(stop => stop.DeliveryId == delivery.Id));
+            if (route is null || DeliveryDates.LocalDate(route.PromisedDateUtc) == DeliveryDates.LocalDate(scheduledAt)) continue;
+            if (route.Stops.Count == 1) { db.DeliveryRoutes.Remove(route); plannedRoutes.Remove(route); }
+            else route.RemoveStop(delivery.Id);
+        }
     }
 
     public async Task<OrderOperationResult> DeleteDraftAsync(Guid id,int version,Guid user,CancellationToken ct=default)

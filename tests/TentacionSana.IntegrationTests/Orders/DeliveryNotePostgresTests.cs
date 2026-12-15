@@ -44,7 +44,7 @@ public sealed class DeliveryNotePostgresTests
         Assert.True(automatic.Value!.Content.ShowPaymentStatus);
         Assert.Equal("PENDIENTE DE PAGO", automatic.Value.Content.PaymentLabel);
         Assert.Equal("78969873", automatic.Value.Content.CommercialPhone);
-        Assert.Equal("58mm-v2.2", automatic.Value.Content.TemplateVersion);
+        Assert.Equal("58mm-v4.2", automatic.Value.Content.TemplateVersion);
         SaveSample("antes-confirmar-visible", automatic.Value, false);
         var hidden = (await fixture.Service.PreviewAsync(fixture.OrderId, null, fixture.UserId, false)).Value!;
         Assert.False(hidden.Content.ShowPaymentStatus); Assert.Null(hidden.Content.PaymentLabel);
@@ -382,12 +382,26 @@ public sealed class DeliveryNotePostgresTests
         Assert.Equal(0, pending.Value.Content.DeliveryFee); Assert.Null(pending.Value.Content.Receiver);
         var emitted = await fixture.Service.IssueAsync(new(order.Id, first.Id, pending.Value.Fingerprint, Guid.NewGuid()), fixture.UserId);
         Assert.True(emitted.Succeeded, string.Join(" ", emitted.Errors));
-        first.Complete(new Dictionary<Guid, (int, int, int)> { [first.Lines[0].Id] = (2, 0, 1) }, "Otro receptor", fixture.UserId, DateTimeOffset.UtcNow);
+        first.Complete(new Dictionary<Guid, (int, int, int)> { [first.Lines[0].Id] = (2, 0, 1) }, "Otro receptor", fixture.UserId, DateTimeOffset.UtcNow, now,
+            new Dictionary<Guid, string?> { [first.Lines[0].Id] = "Muestra recibida en caja" });
         db.DeliveryStatusHistory.Add(first.History[^1]);
         await db.SaveChangesAsync();
         var after = await fixture.Service.GetContextAsync(order.Id, fixture.UserId);
         Assert.Contains(after.Value!.Issued, x => x.Id == emitted.Value!.Id);
-        Assert.False((await fixture.Service.PreviewAsync(order.Id, first.Id, fixture.UserId)).Succeeded);
+        Assert.Contains(after.Value.Scopes, s => s.DeliveryId == first.Id && s.RegisteredSummary);
+        var updated = (await fixture.Service.PreviewAsync(order.Id, first.Id, fixture.UserId)).Value!;
+        var printed = Assert.Single(updated.Content.Lines);
+        Assert.Equal("Promoción", printed.TastingReason);
+        Assert.Equal("Observación para el cliente", printed.TastingNotes);
+        Assert.Equal("Muestra recibida en caja", printed.DeliveryTastingNotes);
+        var before = await fixture.BusinessSnapshotAsync();
+        var revised = await fixture.Service.IssueAsync(new(order.Id, first.Id, updated.Fingerprint, Guid.NewGuid()), fixture.UserId);
+        Assert.True(revised.Succeeded, string.Join(" ", revised.Errors));
+        Assert.NotEqual(emitted.Value!.Number, revised.Value!.Number);
+        Assert.Equal(before, await fixture.BusinessSnapshotAsync());
+        var original = (await fixture.Service.GetIssuedAsync(emitted.Value.Id, fixture.UserId)).Value!;
+        Assert.Equal(emitted.Value.Pdf, original.Pdf);
+        Assert.Equal(emitted.Value.Png, original.Png);
         var summary = second;
         summary.Complete(new Dictionary<Guid, (int, int, int)> { [summary.Lines[0].Id] = (10, 0, 1) }, "Recepción de ejemplo", fixture.UserId, DateTimeOffset.UtcNow);
         db.DeliveryStatusHistory.Add(summary.History[^1]);
@@ -397,7 +411,48 @@ public sealed class DeliveryNotePostgresTests
         Assert.Equal("RegisteredSummary", accumulated.Value!.Content.Scope);
         Assert.Equal(10, accumulated.Value.Content.SaleUnits);
         Assert.Equal("Recepción de ejemplo", accumulated.Value.Content.Receiver);
+        Assert.Null(Assert.Single(accumulated.Value.Content.Lines).DeliveryTastingNotes);
         Assert.Equal(0, await db.DeliveryEvidence.CountAsync());
+    }
+
+    [IsolatedPostgresFact]
+    public async Task AssignedDeliveryPrintsOrderPromiseAndSeparatePartialTastingNotes()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await using var db = fixture.Open();
+        var order = await db.Orders.Include(o => o.Lines).SingleAsync();
+        var now = DateTimeOffset.UtcNow;
+        var delivery = Delivery.Create(order.Id, fixture.UserId, now, [(order.Lines.Single().Id, 15, 1, 2)], fixture.UserId, now);
+        db.Deliveries.Add(delivery);
+        await db.SaveChangesAsync();
+        var promise = now.Date.AddDays(-3);
+        var service = new OrderManagementService(db, TimeProvider.System, null!, null!);
+        db.ChangeTracker.Clear();
+        var result = await service.ReviseConfigurationAsync(order.Id, order.Version,
+            new(order.CustomerId, null, null, null, new DateTimeOffset(promise, TimeSpan.Zero).AddHours(16), "Entregar en recepción", 10),
+            "Corrección de fecha", fixture.UserId);
+        Assert.True(result.Succeeded, string.Join(" ", result.Errors));
+        db.ChangeTracker.Clear();
+        delivery = await db.Deliveries.Include(x => x.Lines).SingleAsync();
+        Assert.Equal(fixture.UserId, delivery.DriverUserId);
+        var lineId = delivery.Lines.Single().Id;
+        delivery.Complete(new Dictionary<Guid, (int, int, int)> { [lineId] = (0, 0, 1) }, "María", fixture.UserId, now, now,
+            new Dictionary<Guid, string?> { [lineId] = "Una muestra para recepción" });
+        db.DeliveryStatusHistory.Add(delivery.History[^1]);
+        await db.SaveChangesAsync();
+        var pending = (await fixture.Service.PreviewAsync(order.Id, delivery.Id, fixture.UserId)).Value!;
+        Assert.Null(Assert.Single(pending.Content.Lines).DeliveryTastingNotes);
+        var preview = (await fixture.Service.PreviewAsync(order.Id, delivery.Id, fixture.UserId, false, true)).Value!;
+        Assert.Equal(promise, preview.Content.PromisedAtUtc!.Value.UtcDateTime.Date);
+        Assert.NotEqual(preview.Content.PromisedAtUtc, preview.Content.ScheduledAtUtc);
+        Assert.Equal("Entregar en recepción", preview.Content.OrderNotes);
+        Assert.Equal(1, preview.Content.PhysicalUnits);
+        Assert.Equal("Una muestra para recepción", Assert.Single(preview.Content.Lines).DeliveryTastingNotes);
+        if (Environment.GetEnvironmentVariable("TENTACION_THERMAL_SAMPLES") is { Length: > 0 } folder)
+        {
+            await File.WriteAllBytesAsync(Path.Combine(folder, "degustacion-local.png"), preview.Png);
+            await File.WriteAllBytesAsync(Path.Combine(folder, "degustacion-local.pdf"), preview.Pdf);
+        }
     }
 
     private sealed class Fixture : IAsyncDisposable

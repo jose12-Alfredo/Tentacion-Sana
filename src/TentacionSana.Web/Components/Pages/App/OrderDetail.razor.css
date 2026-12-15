@@ -89,6 +89,9 @@
 .delivery-registration .quick-dates button{min-height:2.5rem;padding:.35rem 1.1rem;border:1.5px solid #cdd4c8;border-radius:.55rem;background:#fff;color:#3f4b43;font:800 .9rem var(--font-body)}
 .delivery-registration .quick-dates button.active{border-color:#2f8a35;background:#eaf6e5;color:#1f6a27}
 .delivery-registration .chosen-file{color:#237e34;font-weight:800}
+.delivery-registration .photo-evidence-field{display:grid;gap:.4rem;max-width:32rem;margin:1rem 0;color:#354a3a;font-size:.9rem}
+.delivery-registration .photo-evidence-field>small,.historical-order .photo-evidence-field>small{color:#526356;font-weight:500}
+.historical-order .photo-evidence-field{display:grid;grid-column:1/-1;gap:.4rem;min-width:0;color:#354a3a;font-size:.9rem}
 .payment-registration{border-color:#ecc77d}
 .method-toggle{display:grid;grid-template-columns:1fr 1fr;gap:.5rem;max-width:32rem;margin-top:1rem}
 .delivery-registration .method-toggle button{min-height:3rem;border:1.5px solid #cdd4c8;background:#fff;color:#3f4b43;font:800 1rem var(--font-body)}

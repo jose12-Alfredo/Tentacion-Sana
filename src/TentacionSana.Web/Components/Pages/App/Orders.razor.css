@@ -131,3 +131,93 @@
 .list-create-action{display:none!important}
 .mobile-orders{padding:.5rem!important}
 }
+
+/* Pedidos: búsqueda inmediata, opciones secundarias a demanda y salida clara del filtro. */
+.filters{grid-template-columns:minmax(0,1fr) auto;align-items:start}
+.filters .search-field{grid-column:1;grid-row:auto;min-width:0}
+.filters-toggle{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-width:10rem;min-height:3.2rem;padding:.65rem .85rem;border:1px solid #cbd6c7;border-radius:.65rem;background:#f7faf5;color:#24582b;font:700 .9rem var(--font-body);cursor:pointer}
+.filters-toggle[aria-expanded="true"]{border-color:#278a20;background:#eaf5e6}
+.filter-fields{display:none;grid-column:1/-1;grid-template-columns:repeat(4,minmax(0,1fr));gap:.7rem;padding-top:.85rem;border-top:1px solid #e1e8dd}
+.filter-fields.open{display:grid}
+.filter-fields label{min-width:0}
+.secondary-filters{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.4rem;padding-top:.35rem}
+.secondary-filters button{min-height:2.75rem;padding:.5rem .75rem;border:1px solid #dce5d9;border-radius:.55rem;background:#fff;color:#3b4b3e;font:700 .84rem var(--font-body);cursor:pointer}
+.secondary-filters button.active{border-color:#6ca762;background:#eaf5e6;color:#194d22}
+.secondary-filters span{margin-left:.25rem}
+.quick-filters{margin-top:.85rem}
+.quick-filters button{min-height:2.75rem;font:700 .85rem var(--font-body)}
+.clear-filters{min-height:2.75rem;margin-top:.5rem;padding:.4rem .3rem;border:0;background:transparent;color:#245f2d;font:700 .87rem var(--font-body);text-decoration:underline;text-underline-offset:.2rem;cursor:pointer}
+.filters :is(input,select,button):focus-visible,.filter-card button:focus-visible,.desktop-table:focus-visible{outline:3px solid #278a20;outline-offset:2px}
+
+/* Las 14 columnas viven dentro de una región desplazable, no ensanchan el documento. */
+.orders-workspace,.orders-list-card{min-width:0;max-width:100%}
+.table-scroll-hint{margin:0;padding:.5rem 1.3rem;color:#405d45;font-size:.8rem;background:#f3f7f0;border-top:1px solid #e1e8dd}
+.table-compact-tip{display:none}
+.desktop-table{width:100%;max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-color:#75a46d #ecf2e9;scrollbar-width:thin;border-top:1px solid #e0e9dc}
+.desktop-table table{width:max-content;min-width:100%;table-layout:auto}
+.desktop-table :is(th,td):first-child{position:sticky;left:0;z-index:2;min-width:5rem;background:#fff;border-right:1px solid #e0e9dc}
+.desktop-table :is(th,td):nth-child(2){position:sticky;left:5rem;z-index:2;min-width:13rem;max-width:16rem;background:#fff;border-right:1px solid #e0e9dc;box-shadow:3px 0 6px #192c1712}
+.desktop-table :is(th,td):last-child{position:sticky;right:0;z-index:2;min-width:3.5rem;background:#fff;border-left:1px solid #e0e9dc;box-shadow:-3px 0 6px #192c1712}
+.desktop-table :is(th,td):nth-child(13){position:sticky;right:3.5rem;z-index:2;min-width:7.5rem;background:#f8faf5;border-left:1px solid #d6e3d0;box-shadow:-3px 0 6px #192c1712}
+.desktop-table thead :is(th:first-child,th:nth-child(2),th:last-child){z-index:3;background:#f3f7f0}
+.desktop-table thead th:nth-child(13){z-index:3;background:#edf5e9}
+.desktop-table tbody tr:hover :is(td:first-child,td:nth-child(2),td:last-child){background:#f5faf3}
+.desktop-table tbody tr:hover td:nth-child(13){background:#edf5e9}
+.desktop-table :is(th,td):nth-child(8),.desktop-table :is(th,td):nth-child(9),.desktop-table :is(th,td):nth-child(11),.desktop-table :is(th,td):nth-child(13){background-color:#f8faf5}
+.desktop-table tbody :is(td:nth-child(11),td:nth-child(13)){font-weight:800}
+.desktop-table .customer-point{min-width:0}
+.desktop-table .customer-point>div{min-width:0}
+.desktop-table .customer-name,.desktop-table .branch{display:block;max-width:13rem;white-space:normal;overflow-wrap:anywhere;line-height:1.3}
+.desktop-table .row-menu summary{width:2.75rem;height:2.75rem}
+.desktop-table nav :is(a,button){min-height:2.75rem}
+
+/* En móvil, operación y cobro son datos distintos y ambos quedan visibles. */
+.mobile-orders .customer-point.mobile>div{min-width:0}
+.mobile-orders .customer-point.mobile h3,.mobile-orders .branch{overflow-wrap:anywhere}
+.mobile-order-money{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem 1rem;align-items:start}
+.mobile-order-money>div{min-width:0}
+.mobile-order-money strong{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.mobile-order-money .payment-badge{grid-column:1/-1;justify-self:start}
+.mobile-order-actions .card-primary,.mobile-order-actions .card-secondary,.mobile-order-actions .row-menu summary{min-height:3rem}
+
+@media(max-width:1200px){.filter-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:601px) and (max-width:900px){.desktop-table{display:block}.mobile-orders{display:none}}
+@media(max-width:600px){
+ .filters{grid-template-columns:minmax(0,1fr)}
+ .filters .search-field,.filters-toggle,.filter-fields.open{grid-column:1/-1}
+ .filters-toggle{width:100%}
+ .filter-fields.open{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .desktop-table,.table-scroll-hint{display:none}
+ .mobile-orders{display:grid}
+ .quick-filters{display:flex;flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-inline:contain;padding-bottom:.45rem}
+ .quick-filters button{flex:0 0 auto;white-space:nowrap}
+}
+@media(max-width:380px){.filter-fields.open{grid-template-columns:minmax(0,1fr)}.mobile-order-money{gap:.55rem}}
+@media(min-width:1800px){.table-scroll-hint{display:none}}
+
+.list-header-actions{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;justify-content:flex-end}
+.columns-toggle{display:none;min-height:2.75rem;padding:.5rem .8rem;border:1px solid #b7d4b1;border-radius:.6rem;background:#f4faf1;color:#225e29;font:700 .85rem var(--font-body);cursor:pointer}
+.columns-toggle:hover,.columns-toggle[aria-pressed="true"]{background:#eaf5e6;border-color:#70a66b}
+.columns-toggle:focus-visible{outline:3px solid #278a20;outline-offset:2px}
+@media(min-width:601px) and (max-width:1200px){
+ .columns-toggle{display:inline-flex;align-items:center;justify-content:center}
+ .orders-list-card:has(.desktop-table.compact-columns) .table-full-tip{display:none}
+ .orders-list-card:has(.desktop-table.compact-columns) .table-compact-tip{display:inline}
+ .desktop-table.compact-columns :is(th,td):nth-child(3),
+ .desktop-table.compact-columns :is(th,td):nth-child(4),
+ .desktop-table.compact-columns :is(th,td):nth-child(5),
+ .desktop-table.compact-columns :is(th,td):nth-child(6),
+ .desktop-table.compact-columns :is(th,td):nth-child(7),
+ .desktop-table.compact-columns :is(th,td):nth-child(12){display:none}
+ .desktop-table.compact-columns .fee-breakdown{display:none}
+}
+@media(min-width:601px) and (max-width:900px){
+ .orders-list-card>header{align-items:center}
+ .list-header-actions{width:auto}
+ .desktop-table.compact-columns :is(th,td):first-child{min-width:3.75rem;width:3.75rem}
+ .desktop-table.compact-columns :is(th,td):nth-child(2){left:3.75rem;min-width:8.5rem;max-width:8.5rem;width:8.5rem}
+ .desktop-table.compact-columns :is(th,td):nth-child(13){min-width:6rem;width:6rem}
+ .desktop-table.compact-columns .customer-point :is(img,.point-placeholder){display:none}
+ .desktop-table.compact-columns .customer-name,.desktop-table.compact-columns .branch{max-width:7.5rem}
+ .desktop-table.compact-columns .payment-badge{padding:.3rem .4rem}
+}

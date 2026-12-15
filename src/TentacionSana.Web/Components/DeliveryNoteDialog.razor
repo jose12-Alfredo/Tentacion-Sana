@@ -13,7 +13,7 @@
                 <div class="thermal-controls">
                     @if (_context.Scopes.Count > 0)
                     {
-                        <label>Salida a documentar<select @bind="_scopeKey" @bind:after="PreviewAsync" disabled="@_busy">@foreach (var scope in _context.Scopes) { <option value="@(scope.DeliveryId?.ToString() ?? "order")">@scope.Label</option> }</select></label>
+                        <label>Contenido de la nota<select @bind="_scopeKey" @bind:after="PreviewAsync" disabled="@_busy">@foreach (var scope in _context.Scopes) { <option value="@scope.Key">@scope.Label</option> }</select></label>
                         <button type="button" @onclick="PreviewAsync" disabled="@_busy">Actualizar vista previa</button>
                     }
                     @if (_context.Issued.Count > 0)
@@ -70,7 +70,7 @@
     private bool? _paymentVisibilityChoice;
     private IJSObjectReference? _module;
     private Guid? _loadedOrder;
-    private Guid? SelectedDeliveryId => Guid.TryParse(_scopeKey, out var id) ? id : null;
+    private DeliveryNoteScope? SelectedScope => _context?.Scopes.FirstOrDefault(s => s.Key == _scopeKey);
     protected override async Task OnParametersSetAsync()
     {
         if (_loadedOrder == OrderId) return;
@@ -82,7 +82,7 @@
             var context = await Notes.GetContextAsync(OrderId, _userId);
             if (!context.Succeeded) { _error = string.Join(" ", context.Errors); return; }
             _context = context.Value!;
-            _scopeKey = _context.Scopes.FirstOrDefault()?.DeliveryId?.ToString() ?? "order";
+            _scopeKey = _context.Scopes.FirstOrDefault()?.Key ?? "order";
         }
         catch (Exception ex) { ShowException(ex); }
         finally { _busy = false; }
@@ -115,7 +115,8 @@
         _busy = true; _filesReady = false; _error = null; _issuedNumber = null; _preview = null; _content = null; _imageUrl = null;
         try
         {
-            var result = await Notes.PreviewAsync(OrderId, SelectedDeliveryId, _userId, showPaymentStatus: _paymentVisibilityChoice);
+            if (SelectedScope is not { } scope) { _error = "Vuelve a abrir la nota para actualizar las entregas."; return; }
+            var result = await Notes.PreviewAsync(OrderId, scope.DeliveryId, _userId, _paymentVisibilityChoice, scope.RegisteredSummary);
             if (!result.Succeeded) { _error = string.Join(" ", result.Errors); return; }
             _preview = result.Value!; _content = _preview.Content; _pdf = _preview.Pdf; _png = _preview.Png; _warnings = _preview.Warnings;
             _showPaymentStatus = _content.ShowPaymentStatus;
@@ -130,7 +131,7 @@
         _busy = true; _filesReady = false; _error = null;
         try
         {
-            var result = await Notes.IssueAsync(new(OrderId, SelectedDeliveryId, _preview.Fingerprint, _requestId, _showPaymentStatus), _userId);
+            var result = await Notes.IssueAsync(new(OrderId, _preview.Content.DeliveryId, _preview.Fingerprint, _requestId, _showPaymentStatus, _preview.Content.Scope == "RegisteredSummary"), _userId);
             if (!result.Succeeded) { _error = string.Join(" ", result.Errors); return; }
             UseIssued(result.Value!);
             var context = await Notes.GetContextAsync(OrderId, _userId);

@@ -175,6 +175,7 @@ else
                                 @if (line.Tasting > 0)
                                 {
                                     <label>Motivo de degustación <span class="required">*</span><select @bind="line.TastingReason"><option value="">Selecciona</option>@foreach (var reason in TastingReasons) { <option value="@reason">@reason</option> }</select></label>
+                                    <label>Observación de degustación (opcional, se imprime)<input maxlength="500" @bind="line.TastingNotes" @bind:event="oninput" /></label>
                                 }
                             </div>
                         }
@@ -196,8 +197,39 @@ else
             </div>
             <div class="field-grid">
                 <label>Costo de envío (Bs) <span class="optional">opcional</span><input type="number" min="0" step="0.01" inputmode="decimal" @bind="_fee" @bind:event="oninput" /></label>
-                <label class="wide">Observación <span class="optional">opcional</span><textarea rows="2" @bind="_notes" placeholder="Ej.: entregar antes de las 10:00"></textarea></label>
+                <label class="wide">Observación del pedido (opcional, se imprime)<textarea rows="2" maxlength="1500" @bind="_notes" @bind:event="oninput" placeholder="Ej.: entregar antes de las 10:00"></textarea></label>
             </div>
+        </section>
+        }
+
+        @if (ChosenLines.Count > 0)
+        {
+        <section class="step-card review-card" aria-labelledby="step-review">
+            <header><h2 id="step-review">Revisa el pedido antes de guardarlo</h2></header>
+            <dl class="review-context">
+                <div><dt>Cliente</dt><dd>@SelectedCustomer?.Name</dd></div>
+                <div><dt>Sucursal / punto</dt><dd>@(SelectedPoint?.Name ?? "Sin punto asignado")</dd></div>
+                <div><dt>Ubicación de entrega</dt><dd>@(SelectedPoint?.Address ?? "Sin dirección asignada")@if (!string.IsNullOrWhiteSpace(SelectedPoint?.Location)) { <a href="@SelectedPoint.Location" target="_blank" rel="noopener noreferrer">Ver mapa ↗</a> }</dd></div>
+                <div><dt>Fecha prometida</dt><dd>@(_date?.ToString("dd/MM/yyyy") ?? "Sin fecha")</dd></div>
+                @if (Blank(_notes) is { } notes) { <div><dt>Observación del pedido</dt><dd>@notes</dd></div> }
+            </dl>
+            <ul class="review-lines" aria-label="Productos del pedido">
+                @foreach (var line in ChosenLines)
+                {
+                    <li @key="line.ProductId">
+                        <div class="review-line-heading"><strong>@line.Name</strong><strong>Bs @line.Subtotal.ToString("N2")</strong></div>
+                        @if (line.Sale > 0) { <span>@line.Sale en venta × Bs @line.Price.ToString("N2") c/u</span> }
+                        @if (line.Replacement > 0) { <span>@line.Replacement en reposición · Sin cargo · Motivo: @(Blank(line.ReplacementReason) ?? "Falta indicar motivo")</span> }
+                        @if (line.Tasting > 0) { <span>@line.Tasting en degustación · Sin cargo · Motivo: @(Blank(line.TastingReason) ?? "Falta indicar motivo")</span> }
+                        @if (line.Tasting > 0 && Blank(line.TastingNotes) is { } tastingNotes) { <span>Observación: @tastingNotes</span> }
+                    </li>
+                }
+            </ul>
+            <dl class="review-totals">
+                <div><dt>Subtotal de productos</dt><dd>Bs @ProductSubtotal.ToString("N2")</dd></div>
+                <div><dt>Costo de envío</dt><dd>Bs @_fee.ToString("N2")</dd></div>
+                <div class="review-grand-total"><dt>Total definitivo</dt><dd>Bs @Total.ToString("N2")</dd></div>
+            </dl>
         </section>
         }
 
@@ -210,6 +242,7 @@ else
             @if (Missing.Count > 0) { <p class="missing">Falta: @string.Join(", ", Missing)</p> }
             @ErrorList(_errors)
             @if (_draftId is { } draftId) { <p class="draft-link"><a href="/app/pedidos/@draftId">Abrir el borrador guardado →</a></p> }
+            <p class="confirm-explanation">Guardar borrador permite terminarlo después. Confirmar registra el pedido y reserva las existencias disponibles para prepararlo.</p>
             <div class="footer-actions">
                 <button type="button" class="secondary-action" @onclick="() => SubmitAsync(false)" disabled="@(_busy || !CanSaveDraft)">Guardar borrador</button>
                 <button type="button" class="primary-action" @onclick="() => SubmitAsync(true)" disabled="@(_busy || Missing.Count > 0)">@(_busy ? "Guardando…" : "✓ Confirmar pedido")</button>
@@ -251,7 +284,8 @@ else
     private OrderOption? SelectedCustomer => _customers?.FirstOrDefault(x => x.Id == _customerId);
     private OrderPointOption? SelectedPoint => SelectedCustomer?.DeliveryPoints.FirstOrDefault(x => x.Id == _pointId);
     private List<LineDraft> ChosenLines => _products.Select(x => _lines.GetValueOrDefault(x.Id)).OfType<LineDraft>().Where(x => x.Units > 0).ToList();
-    private decimal Total => ChosenLines.Sum(x => x.Subtotal) + Math.Max(0, _fee);
+    private decimal ProductSubtotal => ChosenLines.Sum(x => x.Subtotal);
+    private decimal Total => ProductSubtotal + Math.Max(0, _fee);
     private bool CanSaveDraft => SelectedCustomer is not null && !_creatingCustomer && ChosenLines.Count > 0 && ChosenLines.All(x => x.Problem is null);
 
     private List<OrderOption> Matches
@@ -427,6 +461,7 @@ else
 
     private async Task SubmitAsync(bool confirm)
     {
+        if (_busy) return;
         _errors.Clear();
         _draftId = null;
         if (confirm ? Missing.Count > 0 : !CanSaveDraft) return;
@@ -440,7 +475,7 @@ else
             var lines = ChosenLines.Select(x => new OrderLineCommand(x.ProductId, x.Sale, x.Replacement, x.Tasting, x.Price,
                 x.Price < x.StandardPrice ? Blank(x.DiscountReason) ?? AgreedPriceReason : null,
                 x.Replacement > 0 ? Blank(x.ReplacementReason) : null, null,
-                x.Tasting > 0 ? Blank(x.TastingReason) : null, null)).ToList();
+                x.Tasting > 0 ? Blank(x.TastingReason) : null, x.Tasting > 0 ? Blank(x.TastingNotes) : null)).ToList();
             var result = await OrderService.CreateOrderAsync(new(configuration, lines, confirm), await UserIdAsync());
             if (result.Succeeded && result.Id is { } orderId) { Navigation.NavigateTo($"/app/pedidos/{orderId}?creado={(confirm ? "confirmado" : "borrador")}"); return; }
             _errors.AddRange(result.Errors);
@@ -479,6 +514,7 @@ else
         public string? DiscountReason { get; set; }
         public string? ReplacementReason { get; set; }
         public string? TastingReason { get; set; }
+        public string? TastingNotes { get; set; }
         public bool ShowMore { get; set; }
         public bool PriceTouched { get; set; }
         public decimal? LastPrice { get; set; }

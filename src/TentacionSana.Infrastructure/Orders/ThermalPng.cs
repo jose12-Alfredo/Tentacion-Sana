@@ -8,11 +8,13 @@ namespace TentacionSana.Infrastructure.Orders;
 // QuestPDF produce PNG de 8 bits RGB/RGBA; también se aceptan PNG térmicos de 1 bit.
 public static class ThermalPng
 {
-    public static byte[] Monochrome(byte[] png, int width, float paperWidthMm, float printableWidthMm)
+    public static byte[] Monochrome(byte[] png, int width, float paperWidthMm, float printableWidthMm, int? rasterDpi = null)
     {
         var image = Decode(png);
         var fullWidth = (int)Math.Round(width * paperWidthMm / printableWidthMm);
-        var height = Math.Max(1, (int)Math.Round((double)image.Height * fullWidth / image.Width));
+        // El ancho del raster se redondea a píxeles enteros. Usar los DPI evita acumular ese error en notas largas.
+        var scale = rasterDpi is > 0 ? width * 25.4 / (printableWidthMm * rasterDpi.Value) : (double)fullWidth / image.Width;
+        var height = Math.Max(1, (int)Math.Round(image.Height * scale));
         if (width is < 128 or > 1024 || height > 30000) throw new ArgumentException("La nota supera las dimensiones térmicas permitidas.");
         var left = (fullWidth - width) / 2;
         var stride = (width + 7) / 8;

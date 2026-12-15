@@ -5,7 +5,7 @@ public sealed record NoteOrderLineSource(Guid Id, string Name, int Sale, int Rep
 public sealed record NoteDeliverySource(Guid Id, string Status, int Version, DateTimeOffset ScheduledAtUtc, DateTimeOffset? CompletedAtUtc,
     string? Driver, string? Receiver, IReadOnlyList<NoteDeliveryLineSource> Lines);
 public sealed record NoteDeliveryLineSource(Guid OrderLineId, int AssignedSale, int AssignedReplacement, int AssignedTasting,
-    int DeliveredSale, int DeliveredReplacement, int DeliveredTasting);
+    int DeliveredSale, int DeliveredReplacement, int DeliveredTasting, string? TastingNotes = null);
 
 public static class DeliveryNoteProjection
 {
@@ -14,8 +14,9 @@ public static class DeliveryNoteProjection
     {
         var selected = deliveryId is { } id ? deliveries.SingleOrDefault(x => x.Id == id)
             ?? throw new ArgumentException("La entrega seleccionada no pertenece al pedido.") : null;
-        if (registeredSummary && (selected is null || selected.Status != "Delivered"))
-            throw new ArgumentException("El resumen requiere una entrega completada verificable.");
+        if (registeredSummary && (selected is null || (selected.Status != "Delivered" &&
+            !(selected.Status == "Partial" && selected.CompletedAtUtc.HasValue))))
+            throw new ArgumentException("El resumen requiere una entrega registrada verificable.");
         if (!registeredSummary && selected?.Status is "Delivered" or "Cancelled" or "Failed")
             throw new ArgumentException("Esta entrega no tiene una salida pendiente disponible.");
         if (selected is null && deliveries.Any(x => x.Status is "Scheduled" or "Assigned" or "InRoute" or "Partial"))
@@ -41,7 +42,11 @@ public static class DeliveryNoteProjection
                 throw new ArgumentException("Las cantidades asignadas superarían lo pendiente del pedido.");
             if (sale + replacement + tasting > 0)
                 result.Add(new(line.Id, line.Name, sale, replacement, tasting, line.Price,
-                    line.ReplacementReason, line.ReplacementNotes, line.TastingReason, line.TastingNotes));
+                    line.ReplacementReason, line.ReplacementNotes, line.TastingReason, line.TastingNotes)
+                {
+                    DeliveryTastingNotes = registeredSummary && tasting > 0 && matching!.Any(x => !string.IsNullOrWhiteSpace(x.TastingNotes))
+                        ? string.Join(" · ", matching!.Where(x => x.DeliveredTasting > 0 && !string.IsNullOrWhiteSpace(x.TastingNotes)).Select(x => x.TastingNotes)) : null
+                });
         }
         if (selected?.Lines.Any(x => orderLines.All(l => l.Id != x.OrderLineId)) == true)
             throw new ArgumentException("La entrega contiene líneas retiradas o desconocidas.");

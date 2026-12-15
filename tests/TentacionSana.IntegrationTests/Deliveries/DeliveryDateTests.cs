@@ -24,6 +24,28 @@ public sealed class DeliveryDateTests
     private static readonly DateTimeOffset Actual = DeliveryDates.ToUtc(new DateTime(2026, 10, 29));
 
     [Fact]
+    public async Task PartialTastingNotesSurviveRetriesAndRemainSeparateFromPreparation()
+    {
+        await using var fixture = await Fixture.CreateAsync(withTasting: true);
+        var first = new CompleteDeliveryCommand(fixture.DeliveryId, 1, "partial-tasting-first", "María",
+            [new(fixture.DeliveryLineId, 0, 0, 1, "En recepción")], 0, null, null, false, Actual);
+        var result = await fixture.Service.CompleteAsync(first, fixture.UserId);
+        Assert.True(result.Succeeded, string.Join(" ", result.Errors));
+        fixture.Db.ChangeTracker.Clear();
+        Assert.True((await fixture.Service.CompleteAsync(first, fixture.UserId)).Succeeded);
+        var partial = await fixture.Service.GetAsync(fixture.DeliveryId);
+        Assert.Equal("En recepción", Assert.Single(partial!.Lines).TastingNotes);
+        var second = first with { ExpectedVersion = partial.Version, IdempotencyKey = "partial-tasting-second",
+            Lines = [new(fixture.DeliveryLineId, 8, 0, 1, "En caja")] };
+        result = await fixture.Service.CompleteAsync(second, fixture.UserId);
+        Assert.True(result.Succeeded, string.Join(" ", result.Errors));
+        fixture.Db.ChangeTracker.Clear();
+        Assert.Equal("En recepción · En caja", (await fixture.Db.DeliveryLines.SingleAsync()).TastingNotes);
+        Assert.Equal("Muestras individuales", (await fixture.Db.OrderLines.SingleAsync()).TastingNotes);
+        Assert.Equal(120m, await fixture.Db.Sales.SumAsync(x => x.Amount));
+    }
+
+    [Fact]
     public async Task BackdatedDeliveryUsesReceiptDateForSaleAndReportsButKeepsRegistrationTime()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -151,7 +173,7 @@ public sealed class DeliveryDateTests
 
         public Task<DeliveryResult> CompleteAsync(DateTimeOffset at) => Service.CompleteAsync(new(DeliveryId, 1, "complete-test", "María", [new(DeliveryLineId, 10)], 0, null, null, false, at), UserId);
 
-        public static async Task<Fixture> CreateAsync()
+        public static async Task<Fixture> CreateAsync(bool withTasting = false)
         {
             var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
                 .UseInMemoryDatabase(Guid.NewGuid().ToString()).ConfigureWarnings(x => x.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options);
@@ -164,14 +186,16 @@ public sealed class DeliveryDateTests
             var product = Product.Create("Budín proteico", "budin", "Unidad", Now);
             var order = Order.CreateDraft(customer.Id, null, user, Now);
             order.Configure(customer.Id, null, null, null, DeliveryDates.ToUtc(new(2026, 10, 20)), null, user, Now);
-            var line = order.AddLine(product.Id, product.Name, 10, 15m, 15m, null, user, Now);
+            var line = withTasting
+                ? order.AddLine(product.Id, product.Name, 8, 0, 2, 15m, 15m, null, null, null, "Evento", "Muestras individuales", user, Now)
+                : order.AddLine(product.Id, product.Name, 10, 15m, 15m, null, user, Now);
             order.Confirm(OrderSnapshot.Create(order.Id, customer.Name, null, null, null, null, null, Now), user, Now);
             order.AdvanceTo(OrderStatus.InPreparation, "Preparado", user, Now);
             order.AdvanceTo(OrderStatus.Ready, "Listo", user, Now);
             var stock = ProductStockBalance.Create(product.Id);
             stock.Produce(20);
             order.Reservations[0].Allocate(stock.Reserve(10));
-            var delivery = Delivery.Create(order.Id, user, Now, [(line.Id, 10)], user, Now);
+            var delivery = Delivery.Create(order.Id, user, Now, [(line.Id, line.SaleQuantity, 0, line.TastingQuantity)], user, Now);
             db.Customers.Add(customer); db.Products.Add(product); db.Orders.Add(order); db.Deliveries.Add(delivery); db.ProductStockBalances.Add(stock);
             db.DeliveryEvidence.Add(DeliveryEvidence.Create(delivery.Id, "test/receipt", "boleta.jpg", "jpg", 3, user, Now));
             db.ProductionBatches.Add(ProductionBatch.Create("TEST", product.Id, null, Actual.AddDays(-1), 20, 0, 5m, user));

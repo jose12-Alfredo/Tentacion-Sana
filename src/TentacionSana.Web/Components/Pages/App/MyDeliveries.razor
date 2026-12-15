@@ -128,6 +128,12 @@ else
                                                 <label>Reposición<input type="number" min="0" max="@line.PendingReplacementQuantity" value="@Complete(line.Id).Replacement" @onchange='e => SetComplete(line.Id, "Replacement", e.Value)' /></label>
                                                 <label>Degustación<input type="number" min="0" max="@line.PendingTastingQuantity" value="@Complete(line.Id).Tasting" @onchange='e => SetComplete(line.Id, "Tasting", e.Value)' /></label>
                                             </div>
+                                            @if (Complete(line.Id).Tasting > 0)
+                                            {
+                                                <label>Observación de degustación (opcional, se imprime)
+                                                    <input maxlength="350" @bind="_complete[line.Id].TastingNotes" @bind:event="oninput" />
+                                                </label>
+                                            }
                                         </article>
                                     }
                                 </div>
@@ -143,7 +149,7 @@ else
                                 <label>Fecha real de entrega según boleta *<input type="date" @bind="_deliveryDateLocal" @bind:after="SyncPaymentDate" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /><small>Elige cuándo se entregó, aunque estés registrándolo hoy. No modifica la fecha prometida.</small></label>
                                 <div class="quick-dates" role="group" aria-label="Fecha rápida de entrega"><button type="button" class="@(_deliveryDateLocal == Today ? "active" : null)" @onclick="() => SetDeliveryDate(Today)">Hoy</button><button type="button" class="@(_deliveryDateLocal == Today.AddDays(-1) ? "active" : null)" @onclick="() => SetDeliveryDate(Today.AddDays(-1))">Ayer</button></div>
                                 <label>Recibió<input @bind="_receiver" placeholder="Nombre de quien recibe" /></label>
-                                <label class="file-field">Foto de la boleta de entrega * <small>@(_detail.Evidence.Count > 0 ? "Ya hay una boleta adjunta. Puedes añadir otra foto." : "Obligatoria para confirmar. JPG, PNG o WebP; máximo 10 MB.")</small><InputFile OnChange="SelectEvidence" accept="image/jpeg,image/png,image/webp" />@if (_evidence is { } chosenEvidence) { <small class="chosen-file">✓ @FileLabel(chosenEvidence)</small> }</label>
+                                <div class="file-field photo-evidence-field"><EvidencePhotoPicker Label="Foto de la boleta de entrega *" OnChange="SelectEvidence" Disabled="@_saving" /><small>@(_detail.Evidence.Count > 0 ? "Ya hay una boleta adjunta. Puedes añadir otra foto." : "Obligatoria para confirmar. JPG, PNG o WebP; máximo 10 MB.")</small>@if (_evidence is { } chosenEvidence) { <small class="chosen-file">✓ @FileLabel(chosenEvidence)</small> }</div>
 
                                 <div class="collection-card">
                                     <label class="payment-toggle"><input type="checkbox" @bind="_receivedPayment" @bind:after="PrefillPayment" /> ¿Recibió pago durante la entrega?</label>
@@ -151,7 +157,7 @@ else
                                     {
                                         <p>Saldo del pedido: <b>@Money(_detail.Balance)</b></p>
                                         <div class="payment-fields"><label>Monto *<input type="number" min="0.01" step="0.01" @bind="_paymentAmount" /></label><label>Método *<select @bind="_paymentMethod"><option value="Qr">QR</option><option value="Cash">Efectivo</option></select></label></div>
-                                        <label class="file-field">Respaldo del pago * <small>@(_paymentMethod == "Cash" ? "Toma una foto del efectivo o del recibo firmado." : "Sube la captura del comprobante QR.")</small><InputFile OnChange="SelectPaymentEvidence" accept="image/jpeg,image/png,image/webp" capture="@(_paymentMethod == "Cash" ? "environment" : null)" />@if (_paymentEvidence is { } chosenPaymentevidence) { <small class="chosen-file">✓ @FileLabel(chosenPaymentevidence)</small> }</label>
+                                        <div class="file-field photo-evidence-field"><EvidencePhotoPicker Label="Respaldo del pago *" OnChange="SelectPaymentEvidence" Disabled="@_saving" /><small>@(_paymentMethod == "Cash" ? "Fotografía el efectivo o el recibo firmado; también puedes elegir una foto guardada." : "Fotografía el comprobante QR o elige la captura de la galería.")</small>@if (_paymentEvidence is { } chosenPaymentevidence) { <small class="chosen-file">✓ @FileLabel(chosenPaymentevidence)</small> }</div>
                                         <label>Observación<input @bind="_paymentNotes" /></label>
                                         <label>Fecha real del pago *<input type="date" @bind="_paymentDateLocal" @bind:after="() => _paymentDateFollowsDelivery = _paymentDateLocal == _deliveryDateLocal" max="@DeliveryDates.LocalDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd")" /></label>
                                     }
@@ -163,7 +169,7 @@ else
                             <section class="incident-card">
                                 <h3>¿No se pudo completar?</h3>
                                 <div><label>Tipo<select @bind="_incidentType"><option>Local cerrado</option><option>Cliente ausente</option><option>Dirección incorrecta</option><option>Rechazo</option><option>Producto dañado</option><option>Entrega parcial</option><option>Otro</option></select></label><label>Observación<input @bind="_incidentNotes" /></label></div>
-                                <label class="file-field">Evidencia de incidencia <small>Opcional</small><InputFile OnChange="SelectIncidentEvidence" accept="image/jpeg,image/png,image/webp" />@if (_incidentEvidence is { } chosenIncidentevidence) { <small class="chosen-file">✓ @FileLabel(chosenIncidentevidence)</small> }</label>
+                                <div class="file-field photo-evidence-field"><EvidencePhotoPicker Label="Evidencia de incidencia" OnChange="SelectIncidentEvidence" Disabled="@_saving" /><small>Opcional</small>@if (_incidentEvidence is { } chosenIncidentevidence) { <small class="chosen-file">✓ @FileLabel(chosenIncidentevidence)</small> }</div>
                                 <button class="report-incident" @onclick="FailAsync" disabled="@_saving">Reportar incidencia</button>
                             </section>
                         }
@@ -428,7 +434,8 @@ else
             if (!await UploadEvidenceAsync(_evidence)) { _saving = false; return; }
             _evidence = null;
         }
-        var lines = _complete.Select(x => new CompleteLine(x.Key, x.Value.Sale, x.Value.Replacement, x.Value.Tasting)).ToList();
+        var lines = _complete.Select(x => new CompleteLine(x.Key, x.Value.Sale, x.Value.Replacement, x.Value.Tasting,
+            x.Value.Tasting > 0 ? x.Value.TastingNotes : null)).ToList();
         var result = await Service.CompleteAsync(new(_detail.Id, _detail.Version, Guid.NewGuid().ToString("N"), _receiver, lines, 0, null, null, false, DeliveryDates.ToUtc(_deliveryDateLocal.Value)), _userId);
         if (!result.Succeeded) { _saving = false; await FinishAsync(result); return; }
         if (_receivedPayment)
@@ -495,7 +502,10 @@ else
         try { await _mapModule.InvokeVoidAsync("disposeDeliveryRouteMap", "my-deliveries-route-map"); await _mapModule.DisposeAsync(); }
         catch (Microsoft.JSInterop.JSDisconnectedException) { }
     }
-    private sealed record CompletionInput(int Sale, int Replacement, int Tasting);
+    private sealed record CompletionInput(int Sale, int Replacement, int Tasting)
+    {
+        public string? TastingNotes { get; set; }
+    }
     private sealed record StockShortage(string Product, int Requested, int Physical) { public int Missing => Requested - Physical; }
     private sealed record RouteMapPoint(string OrderId, long OrderNumber, string Customer, string? DeliveryPoint, string? Address, string? Reference, string? Location, double? Latitude, double? Longitude, int Physical, decimal Balance, string? MapUrl, string? ImageUrl, int SelectedPosition) { public bool CanSelect => false; }
 }

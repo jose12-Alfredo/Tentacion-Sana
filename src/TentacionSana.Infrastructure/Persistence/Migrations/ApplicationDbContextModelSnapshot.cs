@@ -859,6 +859,10 @@ namespace TentacionSana.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("OrderLineId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("TastingNotes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("DeliveryId");

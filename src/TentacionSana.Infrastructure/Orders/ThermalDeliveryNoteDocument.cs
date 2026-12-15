@@ -26,95 +26,150 @@ public static class ThermalDeliveryNoteDocument
             page.PageColor("#FFFFFF");
             page.Content().PaddingHorizontal(.5f, Unit.Millimetre).Column(column =>
             {
-                column.Spacing(2.5f);
-                // 31 mm / 48 mm = 248 px a 384 px útiles. Se conserva la proporción del recurso.
-                if (note.Logo.Length > 0) column.Item().AlignCenter().Width(note.PrintableWidthMm * 248 / 384, Unit.Millimetre).Image(note.Logo).FitWidth();
-                column.Item().PaddingTop(3).AlignCenter().Text("NOTA DE ENTREGA").Bold().FontSize(11.5f);
-                column.Item().AlignCenter().Text(number == "VISTA PREVIA" ? number : $"N.º {number}").Bold().FontSize(9);
-                Line(column);
-                column.Item().Text($"Pedido: #{note.OrderNumber}").Bold();
-                column.Item().Text($"Emisión: {note.IssuedAtUtc.ToOffset(DeliveryDates.BusinessOffset):dd/MM/yyyy}");
-                if (note.ScheduledAtUtc is { } scheduled) column.Item().Text($"Entrega programada: {DeliveryDates.LocalDate(scheduled):dd/MM/yyyy}").FontSize(7.5f);
-                if (note.CompletedAtUtc is { } actual) column.Item().Text($"Entrega realizada: {DeliveryDates.LocalDate(actual):dd/MM/yyyy}").FontSize(7.5f);
-                if (note.Scope == "RegisteredSummary") column.Item().Text("Resumen de entrega").Bold().FontSize(7.5f);
-                column.Item().Text($"Cliente: {note.Customer}").Bold();
+                column.Spacing(2f);
+                // Encabezado de marca: logo compacto (ahorra papel) y banda negra con el tipo de documento.
+                if (note.Logo.Length > 0) column.Item().AlignCenter().Width(note.PrintableWidthMm * .46f, Unit.Millimetre).Image(note.Logo).FitWidth();
+                column.Item().PaddingTop(2).Background(Black).PaddingVertical(3).AlignCenter()
+                    .Text("NOTA DE ENTREGA").Bold().FontSize(11).FontColor(White).LetterSpacing(.04f);
+                column.Item().AlignCenter().Text(number == "VISTA PREVIA" ? number : $"N.º {number}").Bold().FontSize(9.5f);
+
+                Dashed(column);
+                Field(column, "Pedido", $"#{note.OrderNumber}", true);
+                Field(column, "Emisión", $"{note.IssuedAtUtc.ToOffset(DeliveryDates.BusinessOffset):dd/MM/yyyy}");
+                if (note.PromisedAtUtc is { } promised) Field(column, "Fecha prometida", $"{DeliveryDates.LocalDate(promised):dd/MM/yyyy}", true);
+                if (note.ScheduledAtUtc is { } scheduled && (note.PromisedAtUtc is null || DeliveryDates.LocalDate(scheduled) != DeliveryDates.LocalDate(note.PromisedAtUtc.Value)))
+                    Field(column, "Salida programada", $"{DeliveryDates.LocalDate(scheduled):dd/MM/yyyy}");
+                if (note.CompletedAtUtc is { } actual) Field(column, "Entrega realizada", $"{DeliveryDates.LocalDate(actual):dd/MM/yyyy}", true);
+                if (note.Scope == "RegisteredSummary") column.Item().AlignCenter().Text("RESUMEN DE ENTREGA").Bold().FontSize(7.5f);
+
+                Dashed(column);
+                Section(column, "CLIENTE");
+                column.Item().Text(note.Customer).Bold().FontSize(9.5f);
                 var point = CompactPoint(note.Customer, note.Point);
-                if (!string.IsNullOrWhiteSpace(point)) column.Item().Text($"Sucursal: {point}");
+                if (!string.IsNullOrWhiteSpace(point)) column.Item().Text(text => { text.Span("Sucursal: ").FontSize(7.5f); text.Span(point).SemiBold(); });
                 if (!string.IsNullOrWhiteSpace(note.Address) && !Contained(note.Address, note.Customer) && !Contained(note.Address, note.Point))
-                    column.Item().Text($"Dirección: {note.Address}").FontSize(7.5f);
-                Line(column);
+                    column.Item().Text(note.Address).FontSize(7.5f);
+
                 var sales = note.Lines.Where(x => x.SaleQuantity > 0).ToList();
                 if (sales.Count > 0)
                 {
-                    column.Item().Text("PRODUCTOS DE VENTA").Bold();
+                    Dashed(column);
+                    ItemsHeader(column, "PRODUCTOS", "IMPORTE");
                     foreach (var item in sales)
-                    {
-                        column.Item().Text(item.ProductName).Bold();
-                        column.Item().Row(row =>
-                        {
-                            row.RelativeItem().Text($"{item.SaleQuantity} × {Money(item.SoldUnitPrice)}");
-                            row.ConstantItem(4);
-                            row.AutoItem().Text(Money(item.LineTotal)).Bold();
-                        });
-                    }
+                        ItemRow(column, item.SaleQuantity, item.ProductName, $"{Money(item.SoldUnitPrice)} c/u", Money(item.LineTotal));
                 }
-                var hasAdditional = note.Lines.Any(x => x.ReplacementQuantity + x.TastingQuantity > 0);
-                if (hasAdditional)
+                if (note.Lines.Any(x => x.ReplacementQuantity + x.TastingQuantity > 0))
                 {
-                    if (sales.Count > 0) Line(column);
-                    column.Item().Text("ADICIONALES SIN CARGO").Bold();
+                    Dashed(column);
+                    ItemsHeader(column, "SIN CARGO", "");
                     foreach (var item in note.Lines)
                     {
-                        Additional(column, item.ProductName, item.ReplacementQuantity, "REPOSICIÓN", item.ReplacementReason, item.ReplacementNotes);
-                        Additional(column, item.ProductName, item.TastingQuantity, "DEGUSTACIÓN", item.TastingReason, item.TastingNotes);
+                        Additional(column, item.ProductName, item.ReplacementQuantity, "Reposición", item.ReplacementReason, item.ReplacementNotes);
+                        Additional(column, item.ProductName, item.TastingQuantity, "Degustación", item.TastingReason, item.TastingNotes, item.DeliveryTastingNotes);
                     }
                 }
-                Line(column);
-                if (hasAdditional && note.SaleUnits > 0) Pair(column, "Unidades de venta:", note.SaleUnits.ToString(MoneyCulture));
-                if (note.TastingUnits > 0) Pair(column, "Degustación:", note.TastingUnits.ToString(MoneyCulture));
-                if (note.ReplacementUnits > 0) Pair(column, "Reposición:", note.ReplacementUnits.ToString(MoneyCulture));
-                column.Item().Text($"{(note.Scope == "RegisteredSummary" ? "TOTAL ENTREGADO" : "TOTAL A ENTREGAR")}: {note.PhysicalUnits} unidades").Bold();
+
+                Dashed(column);
+                var breakdown = new List<string>();
+                if (note.SaleUnits > 0 && note.ReplacementUnits + note.TastingUnits > 0) breakdown.Add($"{note.SaleUnits} venta");
+                if (note.TastingUnits > 0) breakdown.Add($"{note.TastingUnits} degustación");
+                if (note.ReplacementUnits > 0) breakdown.Add($"{note.ReplacementUnits} reposición");
+                column.Item().Row(row =>
+                {
+                    row.RelativeItem().Text(note.Scope == "RegisteredSummary" ? "Unidades entregadas" : "Unidades a entregar").SemiBold();
+                    row.AutoItem().Text(note.PhysicalUnits.ToString(MoneyCulture)).Bold().FontSize(9.5f);
+                });
+                if (breakdown.Count > 0) column.Item().AlignRight().Text(string.Join(" · ", breakdown)).FontSize(7);
                 if (note.DeliveryFee > 0)
                 {
-                    Line(column);
-                    Pair(column, "Subtotal productos", Money(note.Subtotal));
-                    Pair(column, "Envío", Money(note.DeliveryFee));
+                    Amount(column, "Subtotal productos", Money(note.Subtotal));
+                    Amount(column, "Envío", Money(note.DeliveryFee));
                 }
-                column.Item().BorderTop(.7f).PaddingTop(5).Row(row =>
+
+                // El total es lo primero que se busca: recuadro grueso y cifra grande.
+                column.Item().PaddingTop(3).Border(1.4f).PaddingHorizontal(4).PaddingVertical(4).Row(row =>
                 {
-                    row.RelativeItem().Text("TOTAL").Bold().FontSize(12);
-                    row.AutoItem().Text(Money(note.Total)).Bold().FontSize(12);
+                    row.RelativeItem().AlignMiddle().Text("TOTAL").Bold().FontSize(11);
+                    row.AutoItem().AlignMiddle().Text(Money(note.Total)).ExtraBold().FontSize(14);
                 });
+                // Estado de cobro: banda negra para que se vea de lejos y no se confunda con el total.
                 if (note.ShowPaymentStatus && note.SaleUnits > 0 && note.Total > 0 && note.PaymentLabel == "PENDIENTE DE PAGO")
-                    column.Item().PaddingTop(3).Border(.6f).PaddingVertical(5).AlignCenter().Text(note.PaymentLabel).Bold().FontSize(9);
-                Line(column);
-                column.Item().Text("OBSERVACIONES").Bold();
-                column.Item().Height(10).BorderBottom(.4f);
-                column.Item().Height(10).BorderBottom(.4f);
-                column.Item().PaddingTop(3).Text($"Entregado por: {note.Driver}").FontSize(7.5f);
-                column.Item().Height(20).BorderBottom(.5f);
-                column.Item().AlignCenter().Text("Firma de entrega").FontSize(7);
-                column.Item().PaddingTop(3).Text($"Recibido por: {note.Receiver}").FontSize(7.5f);
-                column.Item().Height(20).BorderBottom(.5f);
-                column.Item().AlignCenter().Text("Firma de recepción").FontSize(7);
-                column.Item().PaddingTop(4).Text("La firma acredita la recepción de los productos detallados.").FontSize(7);
-                Line(column);
-                column.Item().AlignCenter().Text("TENTACIÓN SANA").Bold();
-                if (!string.IsNullOrWhiteSpace(note.CommercialPhone)) column.Item().AlignCenter().Text($"Contacto: {note.CommercialPhone}").FontSize(7);
+                    column.Item().Background(Black).PaddingVertical(4).AlignCenter().Text("PENDIENTE DE PAGO").ExtraBold().FontSize(10.5f).FontColor(White).LetterSpacing(.05f);
+
+                Dashed(column);
+                Section(column, "OBSERVACIONES");
+                if (!string.IsNullOrWhiteSpace(note.OrderNotes)) column.Item().Text($"Pedido: {note.OrderNotes}").FontSize(7.5f);
+                column.Item().Height(11).BorderBottom(.4f);
+                column.Item().Height(11).BorderBottom(.4f);
+
+                Signature(column, "ENTREGADO POR", note.Driver);
+                Signature(column, "RECIBIDO POR", note.Receiver);
+                column.Item().PaddingTop(2).AlignCenter().Text("La firma acredita la recepción de los productos detallados.").FontSize(6.5f);
+
+                Dashed(column);
+                column.Item().AlignCenter().Text("¡Gracias por tu compra!").Bold().FontSize(8.5f);
+                column.Item().AlignCenter().Text("TENTACIÓN SANA").Bold().FontSize(7.5f).LetterSpacing(.06f);
+                column.Item().AlignCenter().Text("No tenés que elegir entre cuidarte y disfrutar.").Italic().FontSize(6.5f);
+                if (!string.IsNullOrWhiteSpace(note.CommercialPhone)) column.Item().AlignCenter().Text($"Pedidos y consultas: {note.CommercialPhone}").SemiBold().FontSize(7.5f);
             });
         }));
         var pdf = document.GeneratePdf();
         var dpi = (int)Math.Ceiling(note.PixelWidth * 25.4 / note.PrintableWidthMm);
         var images = document.GenerateImages(new ImageGenerationSettings { RasterDpi = dpi }).ToList();
         if (images.Count != 1) throw new InvalidOperationException("La nota excedió la longitud de una hoja continua. Reduce su contenido.");
-        return (pdf, ThermalPng.Monochrome(images[0], note.PixelWidth, note.PaperWidthMm, note.PrintableWidthMm));
+        return (pdf, ThermalPng.Monochrome(images[0], note.PixelWidth, note.PaperWidthMm, note.PrintableWidthMm, dpi));
     }
 
-    private static void Pair(ColumnDescriptor column, string label, string value) => column.Item().Row(row =>
+    private const string Black = "#000000";
+    private const string White = "#FFFFFF";
+    private const float QtyWidth = 20;
+
+    // Rótulo a la izquierda y dato a la derecha: se lee como un recibo.
+    private static void Field(ColumnDescriptor column, string label, string value, bool strong = false) => column.Item().Row(row =>
     {
-        row.RelativeItem().Text(label); row.ConstantItem(5); row.AutoItem().Text(value);
+        row.RelativeItem().Text(label).FontSize(7.5f);
+        row.ConstantItem(3);
+        var text = row.AutoItem().Text(value).FontSize(8.5f);
+        if (strong) text.Bold(); else text.SemiBold();
     });
-    private static void Line(ColumnDescriptor column) => column.Item().PaddingVertical(2).LineHorizontal(.5f).LineColor("#000000");
+    private static void Amount(ColumnDescriptor column, string label, string value) => column.Item().Row(row =>
+    {
+        row.RelativeItem().Text(label); row.ConstantItem(5); row.AutoItem().Text(value).SemiBold();
+    });
+    private static void Section(ColumnDescriptor column, string title) => column.Item().Text(title).Bold().FontSize(7.5f).LetterSpacing(.06f);
+    private static void Dashed(ColumnDescriptor column) => column.Item().PaddingVertical(2.5f).LineHorizontal(.6f).LineColor(Black).LineDashPattern([2.5f, 1.5f]);
+    private static void ItemsHeader(ColumnDescriptor column, string title, string amount) => column.Item().PaddingBottom(1).BorderBottom(.6f).PaddingBottom(1.5f).Row(row =>
+    {
+        row.ConstantItem(QtyWidth).Text("CANT").Bold().FontSize(6.5f);
+        row.RelativeItem().Text(title).Bold().FontSize(7);
+        row.AutoItem().Text(amount).Bold().FontSize(7);
+    });
+    private static void ItemRow(ColumnDescriptor column, int quantity, string product, string detail, string amount) => column.Item().PaddingTop(1.5f).Row(row =>
+    {
+        row.ConstantItem(QtyWidth).Text(quantity.ToString(MoneyCulture)).Bold().FontSize(9);
+        row.RelativeItem().Column(text =>
+        {
+            text.Item().Text(product).SemiBold();
+            text.Item().Text(detail).FontSize(7);
+        });
+        row.ConstantItem(3);
+        row.AutoItem().Text(amount).Bold();
+    });
+    private static void Signature(ColumnDescriptor column, string role, string? name)
+    {
+        Dashed(column);
+        column.Item().AlignCenter().Text(role).Bold().FontSize(10).LetterSpacing(.04f);
+        column.Item().PaddingTop(5).AlignCenter().Text("Nombre y apellido").SemiBold().FontSize(9);
+        var nameField = column.Item().PaddingHorizontal(3).BorderBottom(.6f);
+        if (string.IsNullOrWhiteSpace(name))
+            nameField.Height(10, Unit.Millimetre);
+        else
+            nameField.PaddingVertical(3).Text(name.Trim()).AlignCenter().Bold().FontSize(9);
+
+        column.Item().PaddingTop(5).AlignCenter().Text("Firma").SemiBold().FontSize(9);
+        column.Item().PaddingHorizontal(3).Height(12, Unit.Millimetre).BorderBottom(.6f);
+        column.Item().Height(3);
+    }
     private static string[] Words(string? value) => Regex.Matches(value ?? "", @"[\p{L}\p{N}]+").Select(x =>
         string.Concat(x.Value.Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)).ToUpperInvariant()).ToArray();
 
@@ -135,13 +190,22 @@ public static class ThermalDeliveryNoteDocument
         var prefixEnd = Regex.Matches(point, @"[\p{L}\p{N}]+")[customerWords.Length - 1];
         return point[(prefixEnd.Index + prefixEnd.Length)..].Trim(' ', '-', '–', '—', '·', ',', '/', ':');
     }
-    private static void Additional(ColumnDescriptor column, string product, int quantity, string type, string? reason, string? notes)
+    private static void Additional(ColumnDescriptor column, string product, int quantity, string type, string? reason, string? notes, string? deliveryNotes = null)
     {
         if (quantity == 0) return;
-        column.Item().PaddingTop(3).Text(type).Bold().FontSize(7.5f);
-        column.Item().Text($"{quantity} × {product}");
-        if (!string.IsNullOrWhiteSpace(reason)) column.Item().Text($"Motivo: {reason}").FontSize(7.5f);
-        if (!string.IsNullOrWhiteSpace(notes)) column.Item().Text($"Obs.: {notes}").FontSize(7.5f);
-        column.Item().AlignRight().Text($"Sin cargo: {Money(0)}").FontSize(7.5f);
+        column.Item().PaddingTop(1.5f).Row(row =>
+        {
+            row.ConstantItem(QtyWidth).Text(quantity.ToString(MoneyCulture)).Bold().FontSize(9);
+            row.RelativeItem().Column(text =>
+            {
+                text.Item().Text(product).SemiBold();
+                text.Item().Text(type).SemiBold().FontSize(7.5f);
+                if (!string.IsNullOrWhiteSpace(reason)) text.Item().Text($"Motivo: {reason}").FontSize(7.5f);
+                if (!string.IsNullOrWhiteSpace(notes)) text.Item().Text($"Obs.: {notes}").FontSize(7);
+                if (!string.IsNullOrWhiteSpace(deliveryNotes)) text.Item().Text($"Obs. al entregar: {deliveryNotes}").FontSize(7);
+            });
+            row.ConstantItem(3);
+            row.AutoItem().Text(Money(0)).SemiBold();
+        });
     }
 }

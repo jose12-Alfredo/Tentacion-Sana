@@ -31,25 +31,27 @@ public sealed class DeliveryNoteService(DbContextOptions<ApplicationDbContext> d
         if (order.Status is OrderStatus.Draft or OrderStatus.Cancelled)
             return issued.Count > 0 ? NoteResult<DeliveryNoteContext>.Ok(new([], issued)) :
                 NoteResult<DeliveryNoteContext>.Fail("La nota requiere un pedido confirmado y no cancelado.");
-        var notes = await db.DeliveryNotes.AsNoTracking().Where(x => x.OrderId == orderId).Select(x => x.DeliveryId).ToListAsync(cancellationToken);
         var deliveries = await db.Deliveries.AsNoTracking().Include(x => x.Lines).Where(x => x.OrderId == orderId).OrderBy(x => x.ScheduledAtUtc).ToListAsync(cancellationToken);
         var scopes = new List<DeliveryNoteScope>();
         foreach (var delivery in deliveries)
         {
             if (order.Status != OrderStatus.Delivered && (delivery.Status is DeliveryStatus.Scheduled or DeliveryStatus.Assigned or DeliveryStatus.InRoute or DeliveryStatus.Partial) && delivery.Lines.Any(x => x.PendingQuantity > 0))
                 scopes.Add(new(delivery.Id, $"Salida {DeliveryDates.LocalDate(delivery.ScheduledAtUtc):dd/MM/yyyy} · {delivery.Lines.Sum(x => x.PendingQuantity)} unidades pendientes"));
-            if (delivery.Status == DeliveryStatus.Delivered && !notes.Contains(delivery.Id) && !notes.Contains(null))
-                scopes.Add(new(delivery.Id, $"Resumen registrado {DeliveryDates.LocalDate(delivery.CompletedAtUtc ?? delivery.ScheduledAtUtc):dd/MM/yyyy} · cantidades acumuladas"));
+            if (delivery.Status == DeliveryStatus.Delivered || (delivery.Status == DeliveryStatus.Partial && delivery.CompletedAtUtc.HasValue && delivery.Lines.Any(l => l.DeliveredTastingQuantity > 0)))
+                scopes.Add(new(delivery.Id, $"Resumen de lo entregado · {DeliveryDates.LocalDate(delivery.CompletedAtUtc ?? delivery.ScheduledAtUtc):dd/MM/yyyy} · {delivery.Lines.Sum(l => l.DeliveredQuantity)} unidades", true));
         }
         if (order.Status != OrderStatus.Delivered && deliveries.All(x => x.Status is not (DeliveryStatus.Scheduled or DeliveryStatus.Assigned or DeliveryStatus.InRoute or DeliveryStatus.Partial)))
             scopes.Add(new(null, "Unidades pendientes del pedido, sin entrega asignada"));
-        return NoteResult<DeliveryNoteContext>.Ok(new(scopes, issued));
+        return NoteResult<DeliveryNoteContext>.Ok(new(scopes.OrderBy(s => s.RegisteredSummary).ToList(), issued));
     }
 
     public Task<NoteResult<DeliveryNotePreview>> PreviewAsync(Guid orderId, Guid? deliveryId, Guid userId, CancellationToken cancellationToken = default) =>
         PreviewAsync(orderId, deliveryId, userId, false, cancellationToken);
 
-    public async Task<NoteResult<DeliveryNotePreview>> PreviewAsync(Guid orderId, Guid? deliveryId, Guid userId, bool? showPaymentStatus, CancellationToken cancellationToken = default)
+    public Task<NoteResult<DeliveryNotePreview>> PreviewAsync(Guid orderId, Guid? deliveryId, Guid userId, bool? showPaymentStatus, CancellationToken cancellationToken = default) =>
+        PreviewAsync(orderId, deliveryId, userId, showPaymentStatus, false, cancellationToken);
+
+    public async Task<NoteResult<DeliveryNotePreview>> PreviewAsync(Guid orderId, Guid? deliveryId, Guid userId, bool? showPaymentStatus, bool registeredSummary, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -58,7 +60,7 @@ public sealed class DeliveryNoteService(DbContextOptions<ApplicationDbContext> d
             return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
             {
                 await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-                var content = await ReadContentAsync(db, orderId, deliveryId, showPaymentStatus ?? true, cancellationToken);
+                var content = await ReadContentAsync(db, orderId, deliveryId, showPaymentStatus ?? true, registeredSummary, cancellationToken);
                 var paymentWarning = content.PaymentWarning;
                 if (showPaymentStatus is null && content.PaymentLabel is null)
                     content = content with { ShowPaymentStatus = false, PaymentWarning = null };
@@ -96,7 +98,7 @@ public sealed class DeliveryNoteService(DbContextOptions<ApplicationDbContext> d
                     return NoteResult<DeliveryNoteFiles>.Ok(Files(previous));
                 }
                 await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-                var content = await ReadContentAsync(db, command.OrderId, command.DeliveryId, command.ShowPaymentStatus, cancellationToken);
+                var content = await ReadContentAsync(db, command.OrderId, command.DeliveryId, command.ShowPaymentStatus, command.RegisteredSummary, cancellationToken);
                 var fingerprint = Fingerprint(content);
                 if (fingerprint != command.Fingerprint)
                     return NoteResult<DeliveryNoteFiles>.Fail("Los datos del pedido, entrega o configuración cambiaron. Genera una nueva vista previa antes de emitir.");
@@ -131,7 +133,7 @@ public sealed class DeliveryNoteService(DbContextOptions<ApplicationDbContext> d
         return note is null ? NoteResult<DeliveryNoteFiles>.Fail("La nota emitida no existe.") : NoteResult<DeliveryNoteFiles>.Ok(Files(note));
     }
 
-    private async Task<ThermalNoteContent> ReadContentAsync(ApplicationDbContext db, Guid orderId, Guid? deliveryId, bool showPaymentStatus, CancellationToken ct)
+    private async Task<ThermalNoteContent> ReadContentAsync(ApplicationDbContext db, Guid orderId, Guid? deliveryId, bool showPaymentStatus, bool registeredSummary, CancellationToken ct)
     {
         var settings = options.Value;
         if (settings.PaperWidthMm is < 40 or > 80 || settings.PrintableWidthMm < 30 || settings.PrintableWidthMm > settings.PaperWidthMm || settings.PixelWidth is < 128 or > 1024)
@@ -145,12 +147,10 @@ public sealed class DeliveryNoteService(DbContextOptions<ApplicationDbContext> d
         var deliveries = rows.Select(x => new NoteDeliverySource(x.Id, x.Status.ToString(), x.Version, x.ScheduledAtUtc, x.CompletedAtUtc,
             x.DriverUserId is { } driver ? drivers.GetValueOrDefault(driver) : null, x.ReceiverName,
             x.Lines.Select(l => new NoteDeliveryLineSource(l.OrderLineId, l.AssignedSaleQuantity, l.AssignedReplacementQuantity, l.AssignedTastingQuantity,
-                l.DeliveredSaleQuantity, l.DeliveredReplacementQuantity, l.DeliveredTastingQuantity)).ToList())).ToList();
+                l.DeliveredSaleQuantity, l.DeliveredReplacementQuantity, l.DeliveredTastingQuantity, l.TastingNotes)).ToList())).ToList();
         var selected = deliveryId is { } id ? deliveries.SingleOrDefault(x => x.Id == id) ?? throw new ArgumentException("La entrega no pertenece a este pedido.") : null;
-        var summary = selected?.Status == "Delivered";
+        var summary = registeredSummary || selected?.Status == "Delivered";
         if (order.Status == OrderStatus.Delivered && !summary) throw new ArgumentException("Selecciona una nota emitida o una entrega registrada verificable.");
-        if (summary && await db.DeliveryNotes.AnyAsync(x => x.OrderId == orderId && (x.DeliveryId == deliveryId || x.DeliveryId == null), ct))
-            throw new ArgumentException("Esta entrega ya tiene una nota emitida. Consulta y reimprime su archivo original.");
         var sourceVersion = $"{order.Version}:" + string.Join(';', deliveries.Select(x => $"{x.Id}:{x.Version}"));
         var orderLines = order.Lines.Where(x => x.IsActive).OrderBy(x => x.Id).Select(x => new NoteOrderLineSource(x.Id, x.ProductName, x.SaleQuantity,
             x.ReplacementQuantity, x.TastingQuantity, x.SoldUnitPrice, x.ReplacementReason, x.ReplacementNotes, x.TastingReason, x.TastingNotes)).ToList();
@@ -169,7 +169,7 @@ public sealed class DeliveryNoteService(DbContextOptions<ApplicationDbContext> d
             clock.GetUtcNow(), customer.Name, point?.Label, point?.Address, contact?.Phone ?? customer.Phone, selected?.Driver,
             summary ? selected?.Receiver : null, selected?.ScheduledAtUtc ?? order.PromisedAtUtc,
             summary ? selected?.CompletedAtUtc : null, lines, fee, configuration["ThermalNotes:ContactPhone"] ?? settings.ContactPhone, settings.PixelWidth,
-            settings.PaperWidthMm, settings.PrintableWidthMm, logo) { TemplateVersion = "58mm-v2.2" };
+            settings.PaperWidthMm, settings.PrintableWidthMm, logo) { TemplateVersion = "58mm-v4.2", PromisedAtUtc = order.PromisedAtUtc, OrderNotes = order.Notes };
         if (!showPaymentStatus) return content;
         var allocated = await db.PaymentAllocations.AsNoTracking().Where(x => x.OrderId == orderId &&
             db.Payments.Any(p => p.Id == x.PaymentId && p.Status == PaymentStatus.Confirmed)).SumAsync(x => (decimal?)x.Amount, ct) ?? 0;

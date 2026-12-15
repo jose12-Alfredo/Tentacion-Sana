@@ -226,6 +226,12 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
                 x => x.Key,
                 x => (SaleQuantity: x.Sum(y => y.SaleQuantity), ReplacementQuantity: x.Sum(y => y.ReplacementQuantity), TastingQuantity: x.Sum(y => y.TastingQuantity)));
             if (delivered.Keys.Except(delivery.Lines.Select(x => x.Id)).Any()) return Fail("Una línea de entrega no pertenece al pedido.");
+            if (command.Lines.Any(x => !string.IsNullOrWhiteSpace(x.TastingNotes) && (x.TastingQuantity <= 0 || x.TastingNotes.Trim().Length > 350)))
+                return Fail("La observación de degustación requiere unidades entregadas y admite hasta 350 caracteres.");
+            var tastingNotes = new Dictionary<Guid, string?>();
+            foreach (var line in command.Lines.Where(x => !string.IsNullOrWhiteSpace(x.TastingNotes)))
+                if (!tastingNotes.TryAdd(line.DeliveryLineId, line.TastingNotes))
+                    return Fail("Escribe una sola observación por producto en esta entrega.");
             var now = clock.GetUtcNow();
             if (command.CompletedAtUtc == default || command.CompletedAtUtc > now)
                 return Fail("Indica la fecha real de entrega según la boleta; no puede ser futura.");
@@ -296,7 +302,7 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
             }
 
             if (delivered.Values.Sum(x => x.SaleQuantity + x.ReplacementQuantity + x.TastingQuantity) <= 0) throw new InvalidOperationException("Debe confirmar al menos una unidad entregada.");
-            delivery.Complete(delivered, command.ReceiverName, userId, now, completedAt);
+            delivery.Complete(delivered, command.ReceiverName, userId, now, completedAt, tastingNotes);
             db.DeliveryStatusHistory.Add(delivery.History[^1]);
             var receivable = await db.Receivables.SingleOrDefaultAsync(x => x.OrderId == order.Id, cancellationToken);
             var deliveryFee = await db.Deliveries.AnyAsync(x => x.OrderId == order.Id && x.CompletedAtUtc != null, cancellationToken)
@@ -326,7 +332,7 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
             await transaction.RollbackAsync(cancellationToken); db.ChangeTracker.Clear();
             return await WaitForIdempotentAsync("CompleteDelivery", command.IdempotencyKey, cancellationToken) ? Ok(command.DeliveryId) : Fail("La entrega compitió con otra operación; recarga e intenta nuevamente.");
         }
-        catch (ArgumentException exception) { await transaction.RollbackAsync(cancellationToken); return Fail(exception.Message); }
+        catch (ArgumentException exception) { await transaction.RollbackAsync(cancellationToken); db.ChangeTracker.Clear(); return Fail(exception.Message); }
         catch (InvalidOperationException exception) { await transaction.RollbackAsync(cancellationToken); db.ChangeTracker.Clear(); return await WaitForIdempotentAsync("CompleteDelivery", command.IdempotencyKey, cancellationToken) ? Ok(command.DeliveryId) : Fail(exception.Message); }
     }
 
@@ -952,7 +958,7 @@ public sealed class DeliveryService(ApplicationDbContext db, TimeProvider clock,
                                deliveryLine.AssignedSaleQuantity, deliveryLine.AssignedReplacementQuantity, deliveryLine.AssignedTastingQuantity,
                                deliveryLine.AssignedQuantity, deliveryLine.DeliveredSaleQuantity, deliveryLine.DeliveredReplacementQuantity,
                                deliveryLine.DeliveredTastingQuantity, deliveryLine.DeliveredQuantity, deliveryLine.PendingQuantity,
-                               deliveryLine.PendingSaleQuantity, deliveryLine.PendingReplacementQuantity, deliveryLine.PendingTastingQuantity, orderLine.ProductId))
+                                deliveryLine.PendingSaleQuantity, deliveryLine.PendingReplacementQuantity, deliveryLine.PendingTastingQuantity, orderLine.ProductId, deliveryLine.TastingNotes))
             .ToListAsync(cancellationToken);
         var evidence = await db.DeliveryEvidence.AsNoTracking().Where(x => x.DeliveryId == header.Id && x.IsActive).OrderByDescending(x => x.UploadedAtUtc).Select(x => new EvidenceItem(x.Id, x.FileName, x.UploadedAtUtc)).ToListAsync(cancellationToken);
         var history = await db.DeliveryStatusHistory.AsNoTracking().Where(x => x.DeliveryId == header.Id).OrderByDescending(x => x.ChangedAtUtc).Select(x => new DeliveryHistoryItem(x.ChangedAtUtc, x.NewStatus.ToString(), x.Reason)).ToListAsync(cancellationToken);

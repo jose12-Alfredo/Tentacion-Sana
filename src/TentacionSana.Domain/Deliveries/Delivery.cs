@@ -22,13 +22,13 @@ public sealed class Delivery
  public void Cancel(string reason,Guid user,DateTimeOffset now){if(Status==DeliveryStatus.Cancelled)return;if(Status==DeliveryStatus.Delivered)throw new InvalidOperationException("Una entrega completada no puede cancelarse.");if(string.IsNullOrWhiteSpace(reason))throw new ArgumentException("El motivo es obligatorio.");Transition(DeliveryStatus.Cancelled,reason,user,now);}
  public void Complete(IReadOnlyDictionary<Guid,int> quantities,string receiver,Guid user,DateTimeOffset now){var detailed=Lines.ToDictionary(x=>x.Id,x=>{var quantity=quantities.GetValueOrDefault(x.Id);var sale=Math.Min(quantity,x.PendingSaleQuantity);var remaining=quantity-sale;var replacement=Math.Min(remaining,x.PendingReplacementQuantity);return (sale,replacement,remaining-replacement);});Complete(detailed,receiver,user,now);}
  public void Complete(IReadOnlyDictionary<Guid,(int SaleQuantity,int ReplacementQuantity,int TastingQuantity)> quantities,string receiver,Guid user,DateTimeOffset now) => Complete(quantities,receiver,user,now,now);
- public void Complete(IReadOnlyDictionary<Guid,(int SaleQuantity,int ReplacementQuantity,int TastingQuantity)> quantities,string receiver,Guid user,DateTimeOffset now,DateTimeOffset completedAt)
+  public void Complete(IReadOnlyDictionary<Guid,(int SaleQuantity,int ReplacementQuantity,int TastingQuantity)> quantities,string receiver,Guid user,DateTimeOffset now,DateTimeOffset completedAt,IReadOnlyDictionary<Guid,string?>? tastingNotes=null)
  {
   ValidateCompletionDate(completedAt,now);
   if(Status is not (DeliveryStatus.Assigned or DeliveryStatus.InRoute or DeliveryStatus.Partial))throw new InvalidOperationException("La entrega no puede confirmarse en su estado actual.");
   if(string.IsNullOrWhiteSpace(receiver))throw new ArgumentException("La persona receptora es obligatoria.");
   if(CompletedAtUtc is { } previous && completedAt<previous)throw new ArgumentException("La fecha no puede ser anterior a la entrega parcial ya registrada.");
-  foreach(var line in Lines){var q=quantities.GetValueOrDefault(line.Id);line.Deliver(q.SaleQuantity,q.ReplacementQuantity,q.TastingQuantity);}
+   foreach(var line in Lines){var q=quantities.GetValueOrDefault(line.Id);line.Deliver(q.SaleQuantity,q.ReplacementQuantity,q.TastingQuantity);line.RecordTastingNotes(tastingNotes?.GetValueOrDefault(line.Id),q.TastingQuantity);}
   ReceiverName=receiver.Trim();CompletedAtUtc=completedAt.ToUniversalTime();
   var next=Lines.All(x=>x.PendingQuantity==0)?DeliveryStatus.Delivered:DeliveryStatus.Partial;
   Transition(next,"Cantidades entregadas confirmadas",user,now);
@@ -46,6 +46,19 @@ public sealed class Delivery
  private static void ValidateCompletionDate(DateTimeOffset completedAt,DateTimeOffset now)
  {
   if(completedAt==default || completedAt>now)throw new ArgumentException("Indica una fecha real de entrega pasada o de hoy, según la boleta.");
+ }
+ // La entrega abierta sigue a la fecha prometida del pedido. Las cerradas conservan su fecha (historial).
+ public bool Reschedule(DateTimeOffset scheduledAtUtc,string reason,Guid user,DateTimeOffset now)
+ {
+  if(Status is DeliveryStatus.Delivered or DeliveryStatus.Cancelled)throw new InvalidOperationException("Una entrega completada o cancelada conserva su fecha.");
+  if(scheduledAtUtc==default)throw new ArgumentException("La fecha programada es obligatoria.");
+  var next=scheduledAtUtc.ToUniversalTime();
+  if(next==ScheduledAtUtc)return false;
+  var previous=ScheduledAtUtc;
+  ScheduledAtUtc=next;
+  var detail=$"Fecha programada actualizada por cambio de fecha prometida: {previous.ToOffset(TimeSpan.FromHours(-4)):dd/MM/yyyy HH:mm} → {next.ToOffset(TimeSpan.FromHours(-4)):dd/MM/yyyy HH:mm}."+(string.IsNullOrWhiteSpace(reason)?"":$" Motivo: {reason.Trim()}");
+  Transition(Status,detail.Length>500?detail[..500]:detail,user,now);
+  return true;
  }
  public void ReviseAssignment(Guid user, DateTimeOffset now)
  {
