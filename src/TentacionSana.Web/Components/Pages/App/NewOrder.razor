@@ -61,9 +61,9 @@ else
             else
             {
                 <label class="search-field"><span aria-hidden="true">⌕</span><input @bind="_search" @bind:event="oninput" placeholder="Escribe el nombre o teléfono del cliente…" aria-label="Buscar cliente" autocomplete="off" /></label>
-                @if (!string.IsNullOrWhiteSpace(_search) && Matches.Count > 0)
+                @if (Matches.Count > 0)
                 {
-                    <p class="match-count" id="customer-match-count">@Matches.Count @(Matches.Count == 1 ? "cliente encontrado" : "clientes encontrados") · Desplázate para verlos todos</p>
+                    <p class="match-count" id="customer-match-count">@Matches.Count @(string.IsNullOrWhiteSpace(_search) ? (Matches.Count == 1 ? "cliente" : "clientes") : (Matches.Count == 1 ? "cliente encontrado" : "clientes encontrados")) · Desplázate para verlos todos</p>
                     <ul class="customer-matches" aria-label="Clientes encontrados" aria-describedby="customer-match-count" tabindex="0">
                         @foreach (var match in Matches)
                         {
@@ -75,13 +75,9 @@ else
                 {
                     <p class="hint">No hay clientes con «@_search.Trim()».</p>
                 }
-                else if (_customers.Count == 0)
-                {
-                    <p class="hint">Todavía no hay clientes. Crea el primero aquí mismo.</p>
-                }
                 else
                 {
-                    <p class="hint">Escribe un nombre o teléfono para encontrar al cliente.</p>
+                    <p class="hint">Todavía no hay clientes. Crea el primero aquí mismo.</p>
                 }
                 <button type="button" class="add-button" @onclick="StartNewCustomer">+ Cliente nuevo@(string.IsNullOrWhiteSpace(_search) ? "" : $": {_search.Trim()}")</button>
             }
@@ -293,7 +289,7 @@ else
         get
         {
             var all = _customers ?? [];
-            if (string.IsNullOrWhiteSpace(_search)) return [];
+            if (string.IsNullOrWhiteSpace(_search)) return all.ToList();
             var term = Normalize(_search);
             var digits = new string(_search.Where(char.IsDigit).ToArray());
             return all.Where(x => Normalize(x.Name).Contains(term) || (digits.Length >= 3 && (x.Phone ?? "").Contains(digits))).ToList();
